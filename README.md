@@ -1,5 +1,7 @@
 # H3Depth for WanGP
 
+**Original H3Depth work by [Rowan](https://ko-fi.com/rowan3d).**
+
 Generate relative video depth with MiniMax H3 and the D10 LoRA in a WanGP tab. Near objects are bright and distant objects are dark. The scale is consistent within a clip and does not represent metres.
 
 The plugin runs the original H3Depth long-video inference code in a separate Python process. It uses ComfyUI as a library, with no ComfyUI server, extra port or workflow editor. Each job acquires WanGP's GPU lock, releases the resident WanGP model, loads H3 once and shares the resulting depth across all requested exports. Cancellation terminates the worker and its FFmpeg processes.
