@@ -1,0 +1,6 @@
+__pycache__/
+*.zip
+*.safetensors
+*.pth
+*.pt
+.env
