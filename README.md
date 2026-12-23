@@ -27,7 +27,13 @@ Paths are relative to `/workspace/H3Depth/models`. The supplied source ZIP inclu
 | `depth_heads/h3_depth_head_2x_d10.safetensors` | Optional 2× pass |
 | `rowan_inpaint/Rowan_High-Depth_Inpaint_v1-Medium.pth` | Optional Rowan stereo inpainting |
 
-Obtain the D10 files from the model provider. Use only trusted weights. The original Rowan loader uses Python pickle. Review the [MiniMax H3 license](https://platform.minimax.io/h3-license) before use. The source README specifies territorial and commercial restrictions. Its listed license, NOTICE and training data credits were absent from the supplied ZIP. The public repository keeps the external distribution separate. The repository license does not grant rights to those materials or weights.
+Obtain the D10 files from the model provider. Use only trusted weights. The original Rowan loader uses Python pickle.
+
+## License and credits
+
+The [MIT license](LICENSE) covers the WanGP integration. MiniMax H3 and the D10 model weights have separate terms. Review the [MiniMax H3 Community License Agreement](LICENSE_MiniMax-H3.txt), including its territorial and commercial restrictions, before use. Keep the agreement and [NOTICE](NOTICE) with any permitted redistribution of MiniMax H3 works.
+
+See the [D10 training data and dataset licenses](TRAINING_DATA.md) and [individual Objaverse model credits](ATTRIBUTION_objaverse_d10.md). The original H3Depth distribution and model weights are supplied separately from this repository.
 
 ## Processing and outputs
 
