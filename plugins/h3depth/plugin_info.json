@@ -2,5 +2,5 @@
   "name": "H3Depth",
   "author": "enoky",
   "version": "1.0.0",
-  "description": "MiniMax H3 long-video depth, stereo and Rowan3D RGBD exports."
+  "description": "Native WanGP MiniMax H3 long-video depth, stereo and Rowan3D RGBD exports."
 }

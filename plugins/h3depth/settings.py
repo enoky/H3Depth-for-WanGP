@@ -1,17 +1,21 @@
 """Shared by the WanGP process and the isolated inference interpreter."""
 import os
 import shutil
+import sys
 from pathlib import Path
 
 HOME = Path(os.getenv("H3_HOME", "/workspace/H3Depth")).resolve()
 MODELS = Path(os.getenv("H3_MODELS", HOME / "models")).resolve()
 OUTPUT = Path(os.getenv("H3_OUTPUT", "outputs/H3Depth")).resolve()
-PYTHON = Path(os.getenv("H3_PYTHON", "/opt/wangp/h3env/bin/python"))
-NODES = HOME / "custom_nodes/h3_depth_tools"
+PYTHON = Path(sys.executable)
+NODES = HOME / "rowan_d10"
 CAPTION = NODES / "cond_cache/h3_cond_02e8e740796e7871.pt"
+BASE = {
+    "unet": ("MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors",
+             "MiniMax-H3-Ref2VA-pruned_rank8_bf16.safetensors"),
+    "vae": ("MiniMax-H3-video_vae_fp16.safetensors",),
+}
 WEIGHTS = {
-    "unet": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
-    "vae": "vae/minimax_h3_video_vae_fp16.safetensors",
     "lora": "loras/minimax_h3_depth_d10_step40000.safetensors",
     "head": "depth_heads/h3_depth_head_c_d10.safetensors",
     "2x": "depth_heads/h3_depth_head_2x_d10.safetensors",
@@ -28,11 +32,27 @@ FORMATS = {
 }
 
 
-def missing(upscale, formats):
-    required = [PYTHON, HOME / "ComfyUI/nodes.py", NODES / "nodes_video.py", CAPTION]
+def model_paths(upscale, formats):
+    # Resolve in the host, where the user’s active checkpoint roots are registered.
+    from shared.utils import files_locator
+    paths = {}
+    for key, names in BASE.items():
+        for name in names:
+            path = files_locator.locate_file(name, error_if_none=False)
+            if path:
+                paths[key] = str(Path(path).absolute())
+                break
     for key, path in WEIGHTS.items():
-        if key == "2x" and not upscale or key == "inpaint" and key not in formats:
+        if (key == "2x" and not upscale) or (key == "inpaint" and key not in formats):
             continue
-        required.append(MODELS / path)
-    errors = [str(p) for p in required if not p.is_file() or not p.stat().st_size]
+        paths[key] = str(MODELS / path)
+    return paths
+
+
+def missing(upscale, formats):
+    paths = model_paths(upscale, formats)
+    errors = ["WanGP checkpoints · " + " or ".join(names)
+              for key, names in BASE.items() if key not in paths]
+    required = [PYTHON, NODES / "__init__.py", CAPTION, *map(Path, paths.values())]
+    errors.extend(str(p) for p in required if not p.is_file() or not p.stat().st_size)
     return errors + [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]

@@ -20,10 +20,12 @@ PACKING = {"Auto": 0, "Normal": 4, "Sharper": 2, "Sharpest": 1}
 
 
 def check(upscale, choices):
-    missing = cfg.missing(upscale, [cfg.FORMATS[x] for x in choices])
+    formats = [cfg.FORMATS[x] for x in choices]
+    missing = cfg.missing(upscale, formats)
     if missing:
-        return "Missing or empty files and tools\n" + "\n".join(missing)
-    return "Required files found. Model compatibility and CUDA are checked during processing."
+        return "Missing or empty files and tools (run setup.sh install after upgrading)\n" + "\n".join(missing)
+    paths = cfg.model_paths(upscale, formats)
+    return f"WanGP Ref2VA Pruned · {paths['unet']}\nVideo VAE · {paths['vae']}"
 
 
 def tail(path):
@@ -109,7 +111,7 @@ class H3DepthPlugin(WAN2GPPlugin):
         formats = [cfg.FORMATS[x] for x in choices]
         if cfg.missing(upscale, formats):
             raise gr.Error(check(upscale, choices))
-        job = dict(source=str(Path(source).resolve()), start=start, end=end, rate=rate,
+        job = dict(paths=cfg.model_paths(upscale, formats), source=str(Path(source).resolve()), start=start, end=end, rate=rate,
                    size=int(size), window=int(window), context=int(context), blend=int(blend),
                    seed=int(seed), packing=PACKING[packing], sensitivity=sensitivity,
                    upscale=upscale, formats=formats, audio=audio, invert=invert, debug=debug,

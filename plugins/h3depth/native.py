@@ -1,0 +1,214 @@
+"""Rowan D10 inference on WanGP's Ref2VA transformer and stock video VAE."""
+from contextlib import contextmanager
+import time
+
+import torch
+
+
+def merge_decoder(decoder, head):
+    """Merge only into private tensors. WanGP can memory-map checkpoint weights."""
+    blocks = decoder.transformer_blocks
+    if len(blocks) != 36 or not 0 <= head.K < len(blocks):
+        raise ValueError("D10 requires the full 36-block MiniMax H3 video decoder.")
+
+    def merge(layer, key):
+        weight = layer.weight
+        if weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError("A floating-point H3 video VAE is required.")
+        up = head.lora[key + ".up"].float()
+        down = head.lora[key + ".down"].float()
+        merged = torch.addmm(weight.float(), up, down)
+        layer.weight = torch.nn.Parameter(merged.to(weight.dtype), requires_grad=False)
+
+    for i in range(head.K, len(blocks)):
+        for name in ("attn.to_qkv", "attn.to_out", "ff.w1", "ff.w2"):
+            merge(blocks[i].get_submodule(name), f"{i}.{name}")
+    merge(decoder.proj_out, "proj_out.self")
+
+
+class DepthVAE:
+    """Adapt the native VAE to the streaming decoder and 17-frame guide encoder."""
+    def __init__(self, vae, head, device):
+        self.model, self.head, self.device = vae, head, device
+        self.vae_dtype = vae._model_dtype
+        self.latents_mean, self.latents_std = vae._latents_mean, vae._latents_std
+        self.blend = vae._blend
+        for key in ("tokens_chunk_size", "token_overlap", "vae_ratio_t", "frame_pre_padding", "frame_overlap"):
+            setattr(self, key, getattr(vae, key))
+        merge_decoder(vae.decoder, head)
+
+    @property
+    def first_stage_model(self):
+        return self
+
+    def _normalize_pixels(self, x):
+        return (x.add(1).mul_(0.5) - self.model.pixel_mean.to(x)) / self.model.pixel_std.to(x)
+
+    def _finalize_pixels(self, x):
+        return (x * self.model.pixel_std.to(x) + self.model.pixel_mean.to(x)).clamp_(0, 1)
+
+    def _encode_moments(self, clip):
+        return self.model.quant_conv(self.model.encoder(clip))
+
+    def _adaptive_decode(self, z):
+        # Keep a seven-latent depth head pass bounded. Stitch using WanGP's spatial
+        # blend before Rowan's decoder applies temporal overlap and pixel normalization.
+        scale = self.model.decoder.patch_size
+        h, w = z.shape[-2:]
+        if max(h, w) * scale <= 512:
+            return self._decode_tile(z)
+        ys, heights, y_overlap = self.model._split_tiles(h * scale, 512, 64)
+        xs, widths, x_overlap = self.model._split_tiles(w * scale, 512, 64)
+        tiles = [[self._decode_tile(z[..., y//scale:(y+dy)//scale, x//scale:(x+dx)//scale])
+                  for x, dx in zip(xs, widths)] for y, dy in zip(ys, heights)]
+        return self.model._stitch_tiles(tiles, y_overlap, x_overlap)
+
+    def _decode_tile(self, z):
+        from rowan_d10.depth_head import run_head
+        decoder = self.model.decoder.to(self.device)
+        _, _, t, h, w = z.shape
+        latent = self.model.post_quant_conv.to(self.device)(z[:, :24])
+        side = self.head.side_out.to(self.device)(z[:, 24:].flatten(2).transpose(1, 2).float())
+        side = side - side.mean(dim=1, keepdim=True)
+
+        # WanGP passes a single-item list to each block. Leave register and CLS rows intact.
+        def inject(module, args):
+            hidden = args[0][0]
+            hidden[:, :side.shape[1]].add_(side.to(hidden))
+
+        handle = decoder.transformer_blocks[self.head.K].register_forward_pre_hook(inject)
+        try:
+            tokens = decoder(latent, tokens=True)
+        finally:
+            handle.remove()
+        stock = decoder.unpatchify(decoder.proj_out(tokens), t, h, w)
+        return run_head(self.head.head.to(self.device), tokens, stock, t, h, w, dtype=torch.bfloat16)
+
+
+def predict(model, caption, guide, noise, audio, clean, mask, seed):
+    """One Euler step. Context rows run at their own noise levels."""
+    from models.minimax_h3.transformer import patchify_video, VISUAL_COND_TIMESTEP
+    cond, metadata = caption
+    aug = VISUAL_COND_TIMESTEP
+    rows = patchify_video(guide.float(), model.patch_size)
+    perturbation = torch.randn(rows.shape, generator=torch.Generator().manual_seed(seed))
+    payload = dict(fps=24, attention_sparsity=1.0, text_token_tags=metadata["minimax_token_tags"],
+                   keyframes=[dict(anchor="first", latent_frame_count=guide.shape[2])],
+                   cond_video_rows=rows * aug + perturbation * (1 - aug))
+    injected = clean * aug + noise * (1 - aug)
+    video = torch.lerp(injected, noise, mask)
+    sigma = mask.flatten().clamp_min(1 - aug)
+    # Smart Inputs Chunker can invoke video_out several times in a single forward.
+    chunks = []
+
+    def capture(module, inputs):
+        chunks.append(inputs[0].detach().reshape(-1, model.hidden_size).to("cpu", torch.float16))
+
+    handle = model.final_layer.video_out.register_forward_pre_hook(capture)
+    try:
+        velocity, _ = model(video, audio, sigma, sigma.new_ones(1),
+                            cond.to(video.device, model.dtype), payload)
+    finally:
+        handle.remove()
+    t, h, w = noise.shape[2:]
+    if sum(len(x) for x in chunks) != t * (h // 2) * (w // 2):
+        raise RuntimeError("WanGP returned an unexpected number of H3 video tokens.")
+    tokens = torch.cat(chunks).view(t, h // 2, w // 2, model.hidden_size)
+    return video + mask * velocity.float(), tokens
+
+
+def sample_window(pipe, frames, ctx, seed, soft=0, guide_prefix=None):
+    from rowan_d10 import long_video as lv
+    vae = pipe["vae"]
+    device = vae.device
+    start = time.perf_counter()
+    vae.model.decoder.cpu()
+    vae.model.encoder.to(device)
+    vae.model.quant_conv.to(device)
+    prefix = 0 if guide_prefix is None else guide_prefix.shape[2] // 5
+    moments = lv.guide_moments_trained(vae, frames[17 * prefix:])
+    if prefix:
+        moments = torch.cat((guide_prefix, moments), dim=2)
+    vae.model.encoder.cpu()
+    vae.model.quant_conv.cpu()
+    lv.check_finite("guide moments", moments)
+    guide = lv.guide_from_moments(vae, moments, True)
+    encoded = time.perf_counter()
+    rng = torch.Generator().manual_seed(seed)
+    noise = torch.randn(guide.shape, generator=rng).to(device)
+    audio = torch.randn((1, 32, 2, round(len(frames) / lv.FPS * lv.AUDIO_LATENT_FPS)),
+                        generator=rng).to(device)
+    clean = torch.zeros_like(noise)
+    mask = torch.ones((1, 1, noise.shape[2], 1, 1), device=device)
+    if ctx is not None:
+        n = ctx.shape[2]
+        clean[:, :, :n] = lv.apply_lcm(pipe["lcm"], ctx).to(device)
+        mask[:, :, :n] = 0
+        if soft:
+            mask[0, 0, n-soft:n, 0, 0] = torch.arange(1, soft + 1, device=device) / (soft + 1)
+    out, tokens = predict(pipe["model"], pipe["caption"], guide, noise, audio, clean, mask, seed)
+    pipe["manager"].unload_all()
+    if ctx is not None:
+        # Hand back raw latents so the continuity correction is applied only once.
+        out[:, :, :n] = torch.lerp(ctx.to(device), out[:, :, :n], mask[:, :, :n])
+    lv.check_finite("video tokens", tokens)
+    lv.check_finite("sampled latents", out)
+    pipe["_tokens"] = tokens
+    timing = pipe["timing"]
+    timing["encode_s"] = timing.get("encode_s", 0) + encoded - start
+    timing["sample_s"] = timing.get("sample_s", 0) + time.perf_counter() - encoded
+    return out.cpu(), moments
+
+
+@contextmanager
+def pipeline(h3, paths, caption_path):
+    from models.minimax_h3.minimax_h3_main import _load_transformer, _load_video_vae
+    from mmgp import offload, quant_router
+    from safetensors import safe_open
+    from shared.attention import attention_shared_state
+
+    from shared.kernels import int8_backend, rowmap_linear  # register projection kernels
+    quant_router.register_handler("shared.qtypes.int8_convrot")
+    int8_backend.configure("auto", 1)
+    caption, = torch.load(caption_path, map_location="cpu", weights_only=True)
+    head = h3._load_head(paths["head"])
+    up = h3.load_head_2x(paths["2x"]) if "2x" in paths else None
+    with safe_open(paths["lora"], framework="pt") as payload:
+        state = {k.removeprefix("h3_lcm."): payload.get_tensor(k).float()
+                 for k in payload.keys() if k.startswith("h3_lcm.")}
+    lcm = None
+    if state:
+        lcm = h3._LatentContinuity(state["conv1.weight"].shape[0])
+        lcm.load_state_dict(state)
+        lcm.eval().requires_grad_(False)
+
+    vae = DepthVAE(_load_video_vae(paths["vae"], qkv_splitting=False), head, torch.device("cuda"))
+    model = _load_transformer(paths["unet"], torch.bfloat16)
+    manager = offload.profile({"transformer": model}, profile_no=5, quantizeTransformer=False,
+                              loras=["transformer"], cudaGraphs=False)
+
+    def preprocess(weights):
+        adapters = {k: v for k, v in weights.items() if not k.startswith("h3_lcm.")}
+        return model.preprocess_loras("minimax_h3_ref2va_pruned", adapters)
+
+    def release():
+        nonlocal manager
+        if manager is not None:
+            manager.release()
+            manager = None
+            vae.model.cpu()
+            head.cpu()
+            if lcm is not None:
+                lcm.cpu()
+            torch.cuda.empty_cache()
+
+    try:
+        loaded = offload.load_loras_into_model(model, [paths["lora"]], preprocess_sd=preprocess,
+                                                split_linear_modules_map=model.split_linear_modules_map)
+        if not loaded:
+            raise ValueError("WanGP could not apply the D10 LoRA to the Ref2VA Pruned checkpoint.")
+        with attention_shared_state():
+            yield dict(model=model, vae=vae, head=head, up2x=up, lcm=lcm, caption=caption,
+                       manager=manager, sample_window=sample_window, release=release)
+    finally:
+        release()

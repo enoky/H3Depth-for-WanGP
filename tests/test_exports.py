@@ -1,4 +1,4 @@
-"""Run with the isolated H3 interpreter. No GPU or model weights needed."""
+"""Run with the WanGP interpreter. No GPU or model weights needed."""
 import json
 from pathlib import Path
 import subprocess

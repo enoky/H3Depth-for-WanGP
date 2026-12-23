@@ -1,37 +1,28 @@
-"""One job per process. ComfyUI is used as a library, without a server."""
+"""One job per process in the WanGP Python environment."""
 import json
 from pathlib import Path
 import shutil
 import sys
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    root = Path(__file__).resolve()
+    sys.path[:0] = [str(root.parent), str(root.parents[2])]
     import settings as cfg
+    import native
 else:
-    from . import settings as cfg
+    from . import settings as cfg, native
 
 
 def backend(cpu=False):
-    sys.path[:0] = [str(cfg.HOME / "ComfyUI"), str(cfg.NODES.parent)]
-    sys.argv = [__file__] + (["--cpu"] if cpu else [])
-    import comfy.options
-    comfy.options.enable_args_parsing()
-    import nodes  # initialize Comfy before loading H3
-    import folder_paths
-    import comfy.ldm.minimax.vae
-    from comfy_extras.nodes_custom_sampler import Guider_Basic
-
-    for folder in {path.split("/")[0] for path in cfg.WEIGHTS.values()}:
-        folder_paths.add_model_folder_path(folder, str(cfg.MODELS / folder), is_default=True)
-    if not cfg.NODES.is_dir():
-        if cpu:
-            print("ComfyUI ready. H3Depth nodes still required.")
-            return
-        raise FileNotFoundError(cfg.NODES)
-    from h3_depth_tools import nodes_video as h3
+    sys.path.insert(0, str(cfg.HOME))
+    import rowan_d10 as h3
     if cpu:
-        h3.long_video.text_conditioning(h3.long_video.PROMPT, h3.TEXT_ENCODER)
-        print("ComfyUI, H3Depth nodes and cached caption loaded.")
+        import torch
+        from models.minimax_h3.minimax_h3_main import _load_transformer, _load_video_vae
+        cond, = torch.load(cfg.CAPTION, map_location="cpu", weights_only=True)
+        if cond[0].shape[-1] != 5120 or cond[1]["minimax_token_tags"].numel() != cond[0].shape[1]:
+            raise ValueError("Invalid D10 conditioning cache")
+        print("WanGP MiniMax H3 loaders, Rowan D10 and cached caption loaded.")
     return h3
 
 
@@ -66,44 +57,39 @@ def export(h3, depth, job, dest):
 
 def run(h3, job, dest):
     import torch
-    import comfy.model_management as mm
     if not torch.cuda.is_available():
         raise RuntimeError("A CUDA GPU is required for H3Depth.")
     video = h3.H3LoadVideo().load("", job["start"], job["end"], job["rate"],
                                   path_override=job["source"])["result"][0]
     # Validate the headers before the 21 GB model starts loading.
     from safetensors import safe_open
-    for key, path in cfg.WEIGHTS.items():
-        if key == "inpaint" or (key == "2x" and not job["upscale"]):
+    for key, path in job["paths"].items():
+        if key == "inpaint":
             continue
         try:
-            with safe_open(str(cfg.MODELS / path), framework="pt") as weights:
+            with safe_open(path, framework="pt") as weights:
                 if not weights.keys():
                     raise ValueError("empty tensor file")
         except Exception as exc:
             raise ValueError(f"Invalid or incomplete model {path}: {exc}") from exc
-    names = {k: Path(v).name for k, v in cfg.WEIGHTS.items()}
-    status("Loading MiniMax H3 and D10")
-    pipe, = h3.H3DepthModelLoader().load(
-        names["unet"], names["lora"], names["vae"], names["head"], h3.CACHED_CAPTION,
-        names["2x"] if job["upscale"] else "off")
-    with torch.inference_mode():
+    status("Loading WanGP Ref2VA Pruned and D10")
+    with native.pipeline(h3, job["paths"], cfg.CAPTION) as pipe, torch.inference_mode():
         depth = h3.long_video.run_depth(
             pipe, video, job["size"], job["window"], job["context"], job["seed"],
             str(dest / "working.mkv"), progress=progress, blend=job["blend"],
             per_latent=job["packing"], sensitivity=job["sensitivity"])
-        del pipe
-        mm.unload_all_models()
-        mm.soft_empty_cache()
+    del pipe
+    with torch.inference_mode():
         export(h3, depth, job, dest)
         Path(depth["path"]).unlink()
     status(f'{depth["frames"]} frames at {depth["width"]} × {depth["height"]}')
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--check"]:
+    args, sys.argv = sys.argv[1:], [__file__]
+    if args == ["--check"]:
         backend(cpu=True)
     else:
-        request = Path(sys.argv[1])
+        request = Path(args[0])
         job = json.loads(request.read_text())
         run(backend(), job, request.parent)

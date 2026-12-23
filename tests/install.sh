@@ -23,5 +23,7 @@ install_plugins
 grep -Fxq '{"enabled_plugins":[]}' "$WANGP_DIR/wgp_config.json"
 if [ -f "${H3_ZIP:-H3Depth.zip}" ]; then
     install_nodes
+    "$VENV_DIR/bin/python" prepare_rowan.py "$H3_HOME"
+    test -s "$H3_HOME/rowan_d10/long_video.py"
     test -s "$H3_HOME/custom_nodes/h3_depth_tools/cond_cache/h3_cond_02e8e740796e7871.pt"
 fi
