@@ -34,6 +34,25 @@ def tail(path):
         return stream.read().decode(errors="replace")
 
 
+def stop_worker(proc):
+    if os.name == "nt":
+        # Windows has no killpg. Include the worker's FFmpeg child processes.
+        if proc.poll() is None:
+            try:
+                subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if proc.poll() is None:
+                proc.kill()
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait()
+
+
 def execute(job, cancel):
     root = Path(job["destination"]) if "destination" in job else cfg.OUTPUT
     root.mkdir(parents=True, exist_ok=True)
@@ -49,8 +68,8 @@ def execute(job, cancel):
             return
         with log.open("wb") as out:
             proc = subprocess.Popen(
-                [str(cfg.PYTHON), "-I", "-u", str(Path(__file__).with_name("worker.py")), str(request)],
-                start_new_session=True, stdout=out, stderr=subprocess.STDOUT)
+                [str(cfg.PYTHON), "-I", "-X", "utf8", "-u", str(Path(__file__).with_name("worker.py")), str(request)],
+                start_new_session=os.name != "nt", stdout=out, stderr=subprocess.STDOUT)
             try:
                 while proc.poll() is None:
                     if cancel.wait(0.5):
@@ -64,11 +83,7 @@ def execute(job, cancel):
             finally:
                 # The process group also owns any active ffmpeg readers and writers.
                 if proc.poll() is None or proc.returncode:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    proc.wait()
+                    stop_worker(proc)
         if cancel.is_set():
             yield "Cancelled", None, None
             return
@@ -175,9 +190,9 @@ class H3DepthPlugin(WAN2GPPlugin):
                 folder_mode = gr.Checkbox(label="Batch process a folder", value=False)
                 source = gr.File(label="Source video", file_types=["video"], type="filepath")
                 with gr.Group(visible=False) as folders:
-                    input_dir = gr.Textbox(label="Input folder", placeholder="/workspace/videos",
+                    input_dir = gr.Textbox(label="Input folder", placeholder=r"C:\Videos" if os.name == "nt" else "/workspace/videos",
                                            info="Videos directly inside this folder on the WanGP server.")
-                    output_dir = gr.Textbox(label="Output folder", placeholder="/workspace/results",
+                    output_dir = gr.Textbox(label="Output folder", placeholder=r"C:\Results" if os.name == "nt" else "/workspace/results",
                                             info="Each export type gets its own subfolder. Existing files are kept.")
                 folder_mode.change(lambda enabled: (gr.update(visible=not enabled), gr.update(visible=enabled)),
                                    folder_mode, [source, folders], queue=False, api_name=False)

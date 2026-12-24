@@ -1,4 +1,4 @@
-"""Optional, checksum-pinned installer for Rowan's D10 release on RunPod."""
+"""Optional, checksum-pinned installer for Rowan's D10 release on RunPod and Windows."""
 import hashlib
 import json
 import logging
@@ -118,16 +118,16 @@ def install(archive, home, models):
             expected = RELEASE["files"][name]
             if package.getinfo(name).file_size != expected["size"]:
                 raise ValueError(f"Wrong size for {name}")
-            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
-                temp = Path(output.name)
-                try:
+            output = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+            temp = Path(output.name)
+            try:
+                with output:
                     with package.open(name) as stream:
                         if digest(stream, output) != expected["sha256"]:
                             raise ValueError(f"Unexpected D10 file content: {name}")
-                    output.close()
-                    temp.replace(dest)
-                finally:
-                    temp.unlink(missing_ok=True)
+                temp.replace(dest)
+            finally:
+                temp.unlink(missing_ok=True)
     print(f"Installed and verified {len(missing)} D10 files.")
 
 

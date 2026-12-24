@@ -4,7 +4,8 @@ import shutil
 import sys
 from pathlib import Path
 
-HOME = Path(os.getenv("H3_HOME", "/workspace/H3Depth")).resolve()
+DEFAULT_HOME = Path(__file__).resolve().parents[2] / "H3Depth" if os.name == "nt" else Path("/workspace/H3Depth")
+HOME = Path(os.getenv("H3_HOME", DEFAULT_HOME)).resolve()
 MODELS = Path(os.getenv("H3_MODELS", HOME / "models")).resolve()
 OUTPUT = Path(os.getenv("H3_OUTPUT", "outputs/H3Depth")).resolve()
 PYTHON = Path(sys.executable)

@@ -81,3 +81,11 @@ class PluginTests(TestCase):
                                        "Parallel", 5, 0.5, 0, False, "", "", SimpleNamespace(session_hash="a")))
         self.assertFalse(state["gen"].get("process_status"))
         self.assertFalse(self.app.jobs)
+
+    def test_windows_cancel(self):
+        proc = mock.Mock(pid=4321)
+        proc.poll.side_effect = [None, 1]
+        with mock.patch.object(plugin.os, "name", "nt"), mock.patch.object(plugin.subprocess, "run") as run:
+            plugin.stop_worker(proc)
+        self.assertEqual(run.call_args.args[0], ["taskkill.exe", "/PID", "4321", "/T", "/F"])
+        proc.wait.assert_called_once()

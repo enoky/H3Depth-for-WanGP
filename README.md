@@ -8,6 +8,20 @@ The plugin uses WanGP’s native MiniMax H3 transformer, video VAE, LoRA loader 
 
 **Experimental GPU support.** The native path has CPU tests with reduced models. The D10 archive has been verified and its heads loaded on CPU. A full CUDA run is still needed to validate depth quality, memory use and window continuity.
 
+## Windows setup
+
+Use 64-bit Windows 10 or 11 with a CUDA-capable NVIDIA GPU, a current NVIDIA driver and [WinGet](https://learn.microsoft.com/windows/package-manager/winget/). Allow at least 35 GB of free space for a fresh installation, plus space for caches, temporary files and exports. Review the [MiniMax H3 license](LICENSE_MiniMax-H3.txt) before downloading the weights.
+
+1. Download and extract this entire repository to a short, writable path such as `C:\H3Depth-Setup`. Keep it separate from WanGP. Close WanGP before installing.
+2. Double-click **`install_windows.bat`**. Answer **Y** if WanGP already exists or **N** to install it.
+   - **Y** — Enter the WanGP folder containing `wgp.py`. Setup asks WanGP for its active environment. If it cannot detect one, enter the full path to the Python interpreter used to launch WanGP, for example `D:\WanGP\env_venv\Scripts\python.exe`. Existing installations need MiniMax H3 support. Setup leaves WanGP and its Python packages in place.
+   - **N** — Choose an empty or new directory such as `C:\WanGP`. Setup clones the official WanGP repository and uses the same hardware profiles as its Windows installer via `setup.py install --env uv --auto`. The environment goes in `env_uv`.
+3. Wait for **Ready**. For a new installation, double-click **`Start_H3Depth.bat`** inside WanGP. For an existing installation, use your usual launcher. Open **H3Depth** and click **Check requirements**.
+
+Setup uses WinGet for missing uv, FFmpeg and Git (Git is only needed for fresh installs). uv provides the setup interpreter. Setup verifies Rowan's D10 release, prepares the tools in `WanGP\H3Depth`, and installs the plugin in `WanGP\plugins\h3depth`. It checks the checkpoint folders in `wgp_config.json` and downloads only missing Ref2VA and video VAE models from [DeepBeepMeep/MiniMax-H3](https://huggingface.co/DeepBeepMeep/MiniMax-H3). It backs up an existing config to `wgp_config.before-h3depth.json` before first enabling the plugin.
+
+If GoFile is unavailable, put the original [H3Depth_D10_ComfyUI.zip](https://gofile.io/d/dWSvnd8L) beside `install_windows.bat`. After WanGP's environment is installed, choose **Y** to retry the plugin setup or to upgrade the plugin. Keep the setup folder to reuse the downloaded archive. For batch processing, enter local paths such as `D:\Videos` and `D:\Results`.
+
 ## RunPod setup
 
 Use a Linux NVIDIA pod with persistent storage at `/workspace` and HTTP port 7860. The original workflow reports a 16 GB RTX 4080 and 64 GB system RAM. Reserve at least 3 GB for the D10 archive and extracted files in addition to WanGP, its checkpoints and your exports.
@@ -110,7 +124,7 @@ Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep ma
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.
