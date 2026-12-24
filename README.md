@@ -79,16 +79,38 @@ Upload a video, set start and end in seconds or timecode, and choose 24 fps (tra
 
 Stereo exports automatically crop the replicated side borders after warping or inpainting. Both eyes use the same centered crop for the entire clip, based on strength and convergence. The plugin trims the top and bottom proportionally and restores the requested output size. Higher strength or convergence farther from 0.5 tightens the framing. RGBD, comparison and depth files keep their original framing.
 
-The defaults produce a lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, parallel (default) or cross-eyed stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. Each successful job gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
+The defaults produce a lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, parallel (default) or cross-eyed stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. Each single upload gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
 
 Override `H3_HOME`, `H3_MODELS` or `H3_OUTPUT` with absolute paths before both install and start. `H3_MODELS` controls the Rowan files only. WanGP settings such as `WANGP_DIR`, `WANGP_PORT`, `WANGP_REF` and `WANGP_STACK` remain available. Use the default output location unless an alternate path is permitted by your Gradio installation.
+
+### Batch processing
+
+1. Enable **Batch process a folder** in the H3Depth tab.
+2. Enter absolute paths on the WanGP server, for example `/workspace/videos` and `/workspace/results`. H3Depth creates the output directory if needed. Only give trusted users access to the tab because it can read and write server files.
+3. Choose the exports and click **Generate depth**. The same time range and settings apply to each video. Leave Start at `0` and End at `end` for full clips.
+
+H3Depth takes a snapshot of supported video files directly inside the input folder and processes them in filename order, one worker per video. It skips subfolders and symbolic links. Check **Job status** for progress and failed filenames. A failed clip does not stop the batch. **Cancel** stops the current worker and the remaining queue. Completed files stay on disk. Retrieve batch outputs from the selected server directory.
+
+For `concert.mov`, the selected exports use these paths relative to the output directory. Single uploads follow the same naming inside their individual job folders.
+
+| Export | Output |
+| --- | --- |
+| 16-bit depth master | `depth/concert_depth.mkv` |
+| RGB and depth comparison | `compare/concert_compare.mp4` |
+| Depth preview | `preview/concert_preview.mp4` |
+| 16-bit PNG sequence | `png16/concert_png16.zip` |
+| Stereo stretch fill | `stereo/concert_stereo_LRF.mp4` |
+| Stereo inpaint | `inpaint/concert_inpaint_LRF.mp4` |
+| Rowan3D RGBD | `rgbd/concert_rgbd.mp4` |
+
+Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep matching JSON files beside their videos. If any selected filename already exists, all exports for that clip share a numbered stem such as `concert_2_depth.mkv` and `concert_2_compare.mp4`.
 
 ## Verification
 
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.

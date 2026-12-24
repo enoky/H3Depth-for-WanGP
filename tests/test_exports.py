@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from plugins.h3depth import worker
+from plugins.h3depth import batch, worker
 
 
 class ExportTest(unittest.TestCase):
@@ -48,6 +48,11 @@ class ExportTest(unittest.TestCase):
                 if path.suffix == ".mkv":
                     self.assertEqual(streams[0]["pix_fmt"], "gray16le")
                     self.assertEqual(streams[0]["codec_name"], "ffv1")
+
+            paths = batch.publish(root, root / "outputs", dict(job, source=source))
+            self.assertEqual(len(paths), 8)
+            side = root / "outputs/stereo/input_stereo_RLF.json"
+            self.assertEqual(json.loads(side.read_text())["output"], "input_stereo_RLF.mp4")
 
     def test_stereo_crop(self):
         export = worker.backend().export3d

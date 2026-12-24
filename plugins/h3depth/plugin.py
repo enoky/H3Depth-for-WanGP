@@ -1,4 +1,4 @@
-"""WanGP tab. Inference and all ComfyUI imports live in worker.py."""
+"""WanGP tab for single-video and folder-based H3Depth jobs."""
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ import gradio as gr
 from shared.utils.plugins import WAN2GPPlugin
 from shared.utils.process_locks import try_acquire_GPU_ressources, release_GPU_ressources
 
-from . import settings as cfg
+from . import batch, settings as cfg
 
 ID = "H3Depth"
 LABELS = list(cfg.FORMATS)
@@ -20,7 +20,7 @@ PACKING = {"Auto": 0, "Normal": 4, "Sharper": 2, "Sharpest": 1}
 
 
 def check(upscale, choices):
-    formats = [cfg.FORMATS[x] for x in choices]
+    formats = list(dict.fromkeys(cfg.FORMATS[x] for x in choices))
     missing = cfg.missing(upscale, formats)
     if missing:
         return "Missing or empty files and tools (run setup.sh install after upgrading)\n" + "\n".join(missing)
@@ -35,14 +35,18 @@ def tail(path):
 
 
 def execute(job, cancel):
-    cfg.OUTPUT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=cfg.OUTPUT) as folder:
+    root = Path(job["destination"]) if "destination" in job else cfg.OUTPUT
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix=".h3depth-") as folder:
         work = Path(folder)
         request = work / "request.json"
         request.write_text(json.dumps(job))
         log = work / "worker.log"
         last = "Starting H3Depth"
         yield last, None, None
+        if cancel.is_set():
+            yield "Cancelled", None, None
+            return
         with log.open("wb") as out:
             proc = subprocess.Popen(
                 [str(cfg.PYTHON), "-I", "-u", str(Path(__file__).with_name("worker.py")), str(request)],
@@ -76,19 +80,43 @@ def execute(job, cancel):
         request.unlink()
         summary = next((s[4:] for s in reversed(tail(log).splitlines()) if s.startswith("H3> ")), "")
         log.unlink()
-        if not any(work.iterdir()) or any(p.stat().st_size == 0 for p in work.iterdir()):
-            raise gr.Error("The worker produced incomplete output.")
-        dest = cfg.OUTPUT / uuid4().hex
-        for side in work.glob("*.json"):
-            data = json.loads(side.read_text())
-            data["output"] = Path(data["output"]).name
-            data["input"] = Path(job["source"]).name
-            side.write_text(json.dumps(data, indent=2))
-        work.rename(dest)
-        files = sorted(str(p) for p in dest.iterdir())
-        preview = next((str(dest / name) for name in ("compare.mp4", "preview.mp4")
-                        if (dest / name).exists()), None)
-        yield f"Complete · {summary}", preview, files
+        if "destination" in job:
+            batch.publish(work, root, job)
+            yield f"Complete · {summary}", None, None
+        else:
+            # Publish the whole single-video directory atomically for Gradio.
+            staged = work / "exports"
+            paths = batch.publish(work, staged, job)
+            dest = root / uuid4().hex
+            staged.rename(dest)
+            files = [str(dest / p.relative_to(staged)) for p in paths]
+            preview = next((p for kind in ("compare", "preview") for p in files
+                            if Path(p).parent.name == kind), None)
+            yield f"Complete · {summary}", preview, files
+
+
+def execute_batch(job, videos, destination, cancel):
+    failed = []
+    completed = 0
+    total = len(videos)
+    for index, video in enumerate(videos, 1):
+        if cancel.is_set():
+            break
+        item = dict(job, source=str(video), destination=str(destination))
+        try:
+            for message, _, _ in execute(item, cancel):
+                yield f"[{index}/{total}] {video.name} · {message} · {len(failed)} failed", None, None
+            if message == "Cancelled":
+                break
+            completed += 1
+        except (gr.Error, OSError, ValueError) as exc:
+            detail = str(getattr(exc, "message", exc)).strip() or type(exc).__name__
+            reason = detail.splitlines()[-1]
+            failed.append(f"{video.name} — {reason}")
+            yield f"[{index}/{total}] Failed · {failed[-1]}", None, None
+    status = "Cancelled" if cancel.is_set() else "Batch finished"
+    summary = f"{status} · {completed}/{total} completed · {len(failed)} failed\nSaved to {destination}"
+    yield "\n".join([summary, *failed]), None, None
 
 
 class H3DepthPlugin(WAN2GPPlugin):
@@ -105,13 +133,20 @@ class H3DepthPlugin(WAN2GPPlugin):
 
     def generate(self, state, source, start, end, rate, size, window, context, blend,
                  seed, packing, sensitivity, upscale, choices, audio, invert, debug,
-                 layout, strength, convergence, size3d, request: gr.Request):
-        if not source or not Path(source).is_file() or not choices:
+                 layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, request: gr.Request):
+        if not choices:
+            raise gr.Error("Select at least one export.")
+        if not folder_mode and (not source or not Path(source).is_file()):
             raise gr.Error("Upload a video and select at least one export.")
-        formats = [cfg.FORMATS[x] for x in choices]
+        formats = list(dict.fromkeys(cfg.FORMATS[x] for x in choices))
+        if folder_mode:
+            try:
+                videos, destination = batch.discover(input_dir, output_dir, formats)
+            except (ValueError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
         if cfg.missing(upscale, formats):
             raise gr.Error(check(upscale, choices))
-        job = dict(paths=cfg.model_paths(upscale, formats), source=str(Path(source).resolve()), start=start, end=end, rate=rate,
+        job = dict(paths=cfg.model_paths(upscale, formats), start=start, end=end, rate=rate,
                    size=int(size), window=int(window), context=int(context), blend=int(blend),
                    seed=int(seed), packing=PACKING[packing], sensitivity=sensitivity,
                    upscale=upscale, formats=formats, audio=audio, invert=invert, debug=debug,
@@ -123,7 +158,11 @@ class H3DepthPlugin(WAN2GPPlugin):
             cancel = self.jobs[request.session_hash] = threading.Event()
             if getattr(self, "release_model", None):
                 self.release_model()
-            yield from execute(job, cancel)
+            if folder_mode:
+                yield from execute_batch(job, videos, destination, cancel)
+            else:
+                job["source"] = str(Path(source).resolve())
+                yield from execute(job, cancel)
         finally:
             self.jobs.pop(request.session_hash, None)
             release_GPU_ressources(state, ID)
@@ -133,7 +172,15 @@ class H3DepthPlugin(WAN2GPPlugin):
                     "Depth is relative across the clip. [Review the MiniMax H3 license](https://platform.minimax.io/h3-license).")
         with gr.Row():
             with gr.Column():
+                folder_mode = gr.Checkbox(label="Batch process a folder", value=False)
                 source = gr.File(label="Source video", file_types=["video"], type="filepath")
+                with gr.Group(visible=False) as folders:
+                    input_dir = gr.Textbox(label="Input folder", placeholder="/workspace/videos",
+                                           info="Videos directly inside this folder on the WanGP server.")
+                    output_dir = gr.Textbox(label="Output folder", placeholder="/workspace/results",
+                                            info="Each export type gets its own subfolder. Existing files are kept.")
+                folder_mode.change(lambda enabled: (gr.update(visible=not enabled), gr.update(visible=enabled)),
+                                   folder_mode, [source, folders], queue=False, api_name=False)
                 with gr.Row():
                     start = gr.Textbox(value="0", label="Start · seconds or hh:mm:ss")
                     end = gr.Textbox(value="end", label="End")
@@ -171,5 +218,5 @@ class H3DepthPlugin(WAN2GPPlugin):
         stop.click(self.cancel, queue=False, api_name=False)
         run.click(self.generate, [self.state, source, start, end, rate, size, window, context,
                   blend, seed, packing, sensitivity, upscale, choices, audio, invert, debug,
-                  layout, strength, convergence, size3d], [status, preview, files],
+                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir], [status, preview, files],
                   concurrency_limit=1, api_name=False)

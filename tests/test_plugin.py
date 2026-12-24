@@ -38,6 +38,7 @@ class PluginTests(TestCase):
             self.assertIn(weight, report)
 
     def test_worker_lifecycle(self):
+        job = dict(source="movie.mov", formats=["compare"], cross=False)
         script = self.root / "worker.py"
         with mock.patch.object(plugin, "__file__", str(self.root / "plugin.py")):
             script.write_text("import time; time.sleep(30)")
@@ -47,13 +48,28 @@ class PluginTests(TestCase):
             self.assertFalse(list(plugin.cfg.OUTPUT.iterdir()))
             script.write_text("raise ValueError('bad video')")
             with self.assertRaisesRegex(gr.Error, "bad video"):
-                list(plugin.execute({}, threading.Event()))
+                list(plugin.execute(job, threading.Event()))
             self.assertFalse(list(plugin.cfg.OUTPUT.iterdir()))
             script.write_text("import sys, pathlib\n"
                               "pathlib.Path(sys.argv[1]).with_name('compare.mp4').write_bytes(b'video')")
-            _, preview, files = list(plugin.execute({}, threading.Event()))[-1]
+            _, preview, files = list(plugin.execute(job, threading.Event()))[-1]
             self.assertEqual([preview], files)
             self.assertTrue(Path(preview).is_file())
+
+    def test_folder_mode_without_upload(self):
+        state = {}
+        for name in ("a.mov", "b.mp4"):
+            (self.root / name).touch()
+        with mock.patch.object(plugin.cfg, "missing", return_value=[]), \
+             mock.patch.object(plugin, "execute", return_value=[("Complete", None, None)]) as run:
+            results = list(self.app.generate(state, None, "0", "end", "24 fps", 512, 124, 12, 5,
+                                42, "Auto", 1, False, plugin.LABELS[:2], True, False, False,
+                                "Parallel", 5, 0.5, 0, True, str(self.root), str(self.root / "output"),
+                                SimpleNamespace(session_hash="a")))
+        self.assertIn("2/2 completed", results[-1][0])
+        self.assertEqual([Path(call.args[0]["source"]).name for call in run.call_args_list], ["a.mov", "b.mp4"])
+        self.assertFalse(state["gen"].get("process_status"))
+        self.assertFalse(self.app.jobs)
 
     def test_lock_released_on_failure(self):
         state = {}
@@ -62,6 +78,6 @@ class PluginTests(TestCase):
             with self.assertRaisesRegex(RuntimeError, "failed"):
                 list(self.app.generate(state, __file__, "0", "end", "24 fps", 512, 124, 12, 5,
                                        42, "Auto", 1, False, plugin.LABELS[:1], True, False, False,
-                                       "Parallel", 5, 0.5, 0, SimpleNamespace(session_hash="a")))
+                                       "Parallel", 5, 0.5, 0, False, "", "", SimpleNamespace(session_hash="a")))
         self.assertFalse(state["gen"].get("process_status"))
         self.assertFalse(self.app.jobs)
