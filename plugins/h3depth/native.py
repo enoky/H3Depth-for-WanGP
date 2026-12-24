@@ -11,19 +11,48 @@ def merge_decoder(decoder, head):
     if len(blocks) != 36 or not 0 <= head.K < len(blocks):
         raise ValueError("D10 requires the full 36-block MiniMax H3 video decoder.")
 
-    def merge(layer, key):
+    def merge(parent, name, key, up=None):
+        layer = getattr(parent, name)
         weight = layer.weight
-        if weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):
-            raise ValueError("A floating-point H3 video VAE is required.")
-        up = head.lora[key + ".up"].float()
-        down = head.lora[key + ".down"].float()
-        merged = torch.addmm(weight.float(), up, down)
-        layer.weight = torch.nn.Parameter(merged.to(weight.dtype), requires_grad=False)
+        if hasattr(layer, "_convrot_group_size"):
+            from shared.qtypes.int8_convrot import Int8ConvRotWeightTensor, _rotate_activation
+            if not isinstance(weight, Int8ConvRotWeightTensor):
+                raise ValueError(f"Unrecognized WanGP ConvRot weights for {key}")
+            # ConvRot transforms the input before the linear projection. Apply the
+            # same symmetric rotation to the rows to recover the ordinary basis.
+            base = weight._data.float() * weight._scale.float().reshape(-1, 1)
+            base = _rotate_activation(base, layer._convrot_group_size)
+        elif weight.dtype in (torch.float16, torch.bfloat16, torch.float32):
+            base = weight.float()
+        else:
+            raise ValueError(f"Unsupported H3 decoder projection {key}: {weight.dtype}")
+        if up is None:
+            up = head.lora[key + ".up"]
+        down = head.lora[key + ".down"]
+        merged = torch.addmm(base, up.float(), down.float())
+        # Use a plain linear so the new weight cannot be rotated again by the
+        # quantized forward path. Never write to WanGP's memory-mapped storage.
+        linear = torch.nn.Linear(layer.in_features, layer.out_features, bias=False, device="meta")
+        linear.weight = torch.nn.Parameter(merged.to(weight.dtype), requires_grad=False)
+        if layer.bias is not None:
+            linear.bias = torch.nn.Parameter(layer.bias.detach().to(weight.dtype), requires_grad=False)
+        setattr(parent, name, linear.eval())
 
     for i in range(head.K, len(blocks)):
-        for name in ("attn.to_qkv", "attn.to_out", "ff.w1", "ff.w2"):
-            merge(blocks[i].get_submodule(name), f"{i}.{name}")
-    merge(decoder.proj_out, "proj_out.self")
+        attn, ff = blocks[i].attn, blocks[i].ff
+        key = f"{i}.attn.to_qkv"
+        if hasattr(attn, "to_qkv"):
+            merge(attn, "to_qkv", key)
+        else:
+            # Rowan stores heads × Q/K/V × head_dim. WanGP splits grouped
+            # projections. Only the output factor is split, all share the input.
+            up = head.lora[key + ".up"].unflatten(0, (attn.heads, 3, attn.dim_head))
+            for name, part in zip(("to_q", "to_k", "to_v"), up.unbind(1)):
+                merge(attn, name, key, part.flatten(0, 1))
+        merge(attn, "to_out", f"{i}.attn.to_out")
+        for name in ("w1", "w2"):
+            merge(ff, name, f"{i}.ff.{name}")
+    merge(decoder, "proj_out", "proj_out.self")
 
 
 class DepthVAE:

@@ -26,7 +26,7 @@ For installation and launch in one command use `bash setup.sh --download-h3depth
 - The installer uses [gofile-dl](https://github.com/martadams89/gofile-dl/tree/04f264e079ba984b6071f05979514fff3c2524e3) in a temporary uv environment to fetch [Rowan’s full D10 ZIP](https://gofile.io/d/dWSvnd8L). The downloader source, archive and extracted files are checked against pinned SHA-256 hashes. The release manifest is [d10_release.json](d10_release.json).
 - It keeps the archive in `/workspace/downloads/H3Depth_D10_ComfyUI.zip`. If GoFile is unavailable, put the same verified release there or set `H3_D10_ZIP` to its absolute path and rerun the install command. A new release needs updated checksums.
 - It installs the original source, cached caption, four model files and notices. Valid installed files are reused even if the archive has been removed. If an existing file differs, the installer stops so you can move it aside without losing changes.
-- It prepares the WanGP adapter under `/workspace/H3Depth/rowan_d10`. No ComfyUI installation is required. **WanGP’s base transformer and full FP16 video VAE are separate** and must be present in WanGP’s checkpoint folders.
+- It prepares the WanGP adapter under `/workspace/H3Depth/rowan_d10`. No ComfyUI installation is required. **WanGP’s base transformer and video VAE are separate** and must be present in WanGP’s checkpoint folders.
 
 ### Manual installation
 
@@ -45,9 +45,12 @@ Install **MiniMax H3 Ref2VA Pruned 20B** in WanGP. The plugin searches the confi
 | Component | Accepted WanGP filenames |
 | --- | --- |
 | Transformer, first match wins | `MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors` or `MiniMax-H3-Ref2VA-pruned_rank8_bf16.safetensors` |
-| Full 36-block video VAE | `MiniMax-H3-video_vae_fp16.safetensors` |
+| Default video VAE | `minimax_h3/minimax_h3_video_vae_qkv_split_int8_convrot.safetensors` |
+| Fallback video VAE | `MiniMax-H3-video_vae_fp16.safetensors` |
 
-WanGP may install a quantized VAE by default. If needed, obtain the full FP16 video VAE from [WanGP's MiniMax H3 weights](https://huggingface.co/DeepBeepMeep/MiniMax-H3). D10 merges learned updates into the decoder's floating-point projections. Quantized, Light and Sol VAEs, FL2VA, distilled checkpoints and renamed ComfyUI files are unsupported.
+The plugin prefers WanGP's default INT8 ConvRot VAE. It checks the `minimax_h3` subfolder first, then the checkpoint root, then the FP16 fallback. If you already have the default VAE, no additional VAE download is needed. See [WanGP’s MiniMax H3 weights](https://huggingface.co/DeepBeepMeep/MiniMax-H3) for missing files.
+
+D10 updates only the last four blocks of the full 36-block decoder and the output projection. The plugin converts the affected INT8 projections to floating point in memory, restores their original input basis and maps Rowan’s attention updates to WanGP’s separate query, key and value projections. Earlier blocks stay quantized. The checkpoint on disk is unchanged. Light and Sol VAEs, FL2VA, distilled checkpoints and renamed ComfyUI files are unsupported.
 
 ### Rowan D10 files
 

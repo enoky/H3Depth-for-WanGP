@@ -30,10 +30,16 @@ class NativeTests(unittest.TestCase):
             (root / bf16).touch()
             self.assertEqual(settings.model_paths(False, [])["unet"], str(root / bf16))
             (root / int8).touch()
-            (root / settings.BASE["vae"][0]).touch()
+            subdir, flat, fp16 = settings.BASE["vae"]
+            (root / fp16).touch()
+            self.assertEqual(settings.model_paths(False, [])["vae"], str(root / fp16))
+            (root / flat).touch()
+            self.assertEqual(settings.model_paths(False, [])["vae"], str(root / flat))
+            (root / subdir).parent.mkdir()
+            (root / subdir).touch()
             paths = settings.model_paths(False, [])
             self.assertEqual(paths["unet"], str(root / int8))
-            self.assertIn("vae", paths)
+            self.assertEqual(paths["vae"], str(root / subdir))
             self.assertNotIn("2x", paths)
             self.assertNotIn("inpaint", paths)
 
@@ -98,3 +104,37 @@ class NativeTests(unittest.TestCase):
             result = adapter._adaptive_decode(torch.randn(1, 27, 7, 2, 2))
         self.assertEqual(result.shape, (1, 3, 28, 4, 4))
         self.assertFalse(decoder.transformer_blocks[35]._forward_pre_hooks)
+
+    @torch.inference_mode()
+    def test_split_convrot_decoder(self):
+        from shared.qtypes.int8_convrot import (QLinearInt8ConvRot, Int8ConvRotWeightTensor,
+                                                _QINT8_CONVROT_QTYPE, _rotate_activation)
+        torch.manual_seed(42)
+        linear = torch.nn.Linear
+        attn = SimpleNamespace(heads=2, dim_head=4, to_out=linear(8, 8))
+        ff = SimpleNamespace(w1=linear(8, 8), w2=linear(8, 8))
+        block = SimpleNamespace(attn=attn, ff=ff)
+        decoder = SimpleNamespace(transformer_blocks=[None] * 35 + [block], proj_out=linear(8, 8))
+        head = SimpleNamespace(K=35, lora={})
+        for name in ("35.attn.to_qkv", "35.attn.to_out", "35.ff.w1", "35.ff.w2", "proj_out.self"):
+            head.lora[name + ".up"] = torch.randn(24 if name.endswith("qkv") else 8, 2)
+            head.lora[name + ".down"] = torch.randn(2, 8)
+        x = torch.randn(3, 8)
+        expected = []
+        for name in ("to_q", "to_k", "to_v"):
+            layer = QLinearInt8ConvRot(8, 8, weights=_QINT8_CONVROT_QTYPE, dtype=torch.float32)
+            packed = torch.randint(-100, 100, (8, 8), dtype=torch.int8)
+            scales = torch.rand(8, 1)
+            weight = Int8ConvRotWeightTensor.create(_QINT8_CONVROT_QTYPE, 0, packed.size(),
+                                                   packed.stride(), packed, scales, compute_dtype=torch.float32)
+            layer.weight = torch.nn.Parameter(weight, requires_grad=False)
+            layer._convrot_group_size = 4
+            setattr(attn, name, layer)
+            expected.append(torch.nn.functional.linear(_rotate_activation(x, 4),
+                                                       packed.float() * scales, layer.bias))
+        base = torch.stack([y.reshape(3, 2, 4) for y in expected], dim=2).flatten(1)
+        delta = x @ head.lora["35.attn.to_qkv.down"].T @ head.lora["35.attn.to_qkv.up"].T
+        native.merge_decoder(decoder, head)
+        actual = torch.stack([layer(x).reshape(3, 2, 4) for layer in
+                              (attn.to_q, attn.to_k, attn.to_v)], dim=2).flatten(1)
+        torch.testing.assert_close(actual, base + delta, atol=1e-4, rtol=1e-5)

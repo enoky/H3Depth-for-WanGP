@@ -10,10 +10,11 @@ OUTPUT = Path(os.getenv("H3_OUTPUT", "outputs/H3Depth")).resolve()
 PYTHON = Path(sys.executable)
 NODES = HOME / "rowan_d10"
 CAPTION = NODES / "cond_cache/h3_cond_02e8e740796e7871.pt"
+INT8_VAE = "minimax_h3_video_vae_qkv_split_int8_convrot.safetensors"
 BASE = {
     "unet": ("MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors",
              "MiniMax-H3-Ref2VA-pruned_rank8_bf16.safetensors"),
-    "vae": ("MiniMax-H3-video_vae_fp16.safetensors",),
+    "vae": (f"minimax_h3/{INT8_VAE}", INT8_VAE, "MiniMax-H3-video_vae_fp16.safetensors"),
 }
 WEIGHTS = {
     "lora": "loras/minimax_h3_depth_d10_step40000.safetensors",
