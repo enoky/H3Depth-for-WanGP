@@ -23,8 +23,10 @@ def prepare(src, dst):
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("vendor", "rowan3d", "cond_cache"):
         shutil.copytree(src / name, dst / name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("video_io.py", "head_2x.py", "depth_head.py", "rowan_inpaint.py"):
+    for name in ("video_io.py", "head_2x.py", "depth_head.py"):
         shutil.copyfile(src / name, dst / name)
+
+    save("rowan_inpaint.py", read("rowan_inpaint.py").replace("weights_only=False", "weights_only=True"))
 
     init = read("__init__.py")
     init = splice(init, "import folder_paths", "class _LatentContinuity")

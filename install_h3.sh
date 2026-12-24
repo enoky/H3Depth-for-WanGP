@@ -25,7 +25,13 @@ PY
 
 install_h3() {
     mkdir -p "$H3_MODELS"/{loras,depth_heads,rowan_inpaint}
-    install_nodes
+    if [ "${DOWNLOAD_H3DEPTH:-0}" = 1 ]; then
+        log "Checking Rowan D10 files for WanGP"
+        "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/install_d10.py" \
+            "${H3_D10_ZIP:-$WORKSPACE/downloads/H3Depth_D10_ComfyUI.zip}"
+    else
+        install_nodes
+    fi
     if [ -f "$H3_HOME/custom_nodes/h3_depth_tools/nodes_video.py" ]; then
         log "Preparing Rowan D10 for native WanGP"
         "$VENV_DIR/bin/python" "$SCRIPT_DIR/prepare_rowan.py" "$H3_HOME"

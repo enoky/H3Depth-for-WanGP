@@ -6,17 +6,35 @@ Generate relative video depth with MiniMax H3 and the D10 LoRA in a WanGP tab. N
 
 The plugin uses WanGP’s native MiniMax H3 transformer, video VAE, LoRA loader and GPU memory management. It opens the same checkpoint files in a cancellable worker using WanGP’s Python environment. It releases any resident WanGP model before loading the depth job. One inference run serves every export. No ComfyUI checkout, second Python environment or text encoder is needed.
 
-**Experimental GPU support.** The native path has CPU tests with reduced models. The full D10 weights and a CUDA run are still needed to validate depth quality, memory use and window continuity.
+**Experimental GPU support.** The native path has CPU tests with reduced models. The D10 archive has been verified and its heads loaded on CPU. A full CUDA run is still needed to validate depth quality, memory use and window continuity.
 
 ## RunPod setup
 
-1. Use a Linux NVIDIA pod with HTTP port 7860 and persistent storage at `/workspace`. The source workflow reports a 16 GB RTX 4080 with 64 GB system RAM. Allow space for the WanGP environment and archive, checkpoints, intermediate depth master and exports.
-2. Put this checkout in its own directory, separate from `/workspace/WanGP`. Place the original **H3Depth.zip** beside `setup.sh` or point `H3_ZIP` to it. The installer verifies the supplied archive and extracts only the nodes and caption. The adapter targets the supplied D10 distribution. An existing extraction at `/workspace/H3Depth/custom_nodes/h3_depth_tools` can also be reused.
-3. From this directory run `bash setup.sh install`. This adapts [enoky/WanGP-runpod](https://github.com/enoky/WanGP-runpod/blob/main/setup.sh), installs WanGP, copies the plugin and prepares a WanGP-compatible copy of Rowan's tools at `/workspace/H3Depth/rowan_d10`. Keep `prepare_rowan.py` beside the installer. Upgrading from the old version requires running install once. Existing ComfyUI files are left untouched.
-4. Supply the weights below. Run `bash setup.sh start`, open the pod's HTTP URL and use the password printed in the log. On a fresh WanGP profile, enable **H3Depth** in **Apps & PlugIn Manager** and restart if the tab is absent. Setup enables the plugin on first copy when an existing default config is present and respects later changes.
-5. Click **Check requirements** after selecting exports. Start with a few seconds at 512 px. Use the default 1280 px and 124 frames per window for higher detail. Lower the long side or window if VRAM runs out.
+Use a Linux NVIDIA pod with persistent storage at `/workspace` and HTTP port 7860. The original workflow reports a 16 GB RTX 4080 and 64 GB system RAM. Reserve at least 3 GB for the D10 archive and extracted files in addition to WanGP, its checkpoints and your exports.
 
-Running `bash setup.sh` combines install and start. After pod restarts use `bash setup.sh start`. To update, pull this repository first, then run `bash setup.sh update`. Keep the checkout, including `install_h3.sh` and `plugins/`, together. Authentication is on by default. Only allow trusted users to submit media.
+From this checkout, review the [MiniMax H3 terms](LICENSE_MiniMax-H3.txt) and run the following to install WanGP and Rowan’s D10 tools and weights, then launch.
+
+```bash
+bash setup.sh install --download-h3depth
+bash setup.sh start
+```
+
+For installation and launch in one command use `bash setup.sh --download-h3depth`. After pod restarts, use `bash setup.sh start`. Use the password printed in the log. If necessary, enable **H3Depth** in **Apps & PlugIn Manager** and restart WanGP.
+
+### What the optional download installs
+
+- The installer uses [gofile-dl](https://github.com/martadams89/gofile-dl/tree/04f264e079ba984b6071f05979514fff3c2524e3) in a temporary uv environment to fetch [Rowan’s full D10 ZIP](https://gofile.io/d/dWSvnd8L). The downloader source, archive and extracted files are checked against pinned SHA-256 hashes. The release manifest is [d10_release.json](d10_release.json).
+- It keeps the archive in `/workspace/downloads/H3Depth_D10_ComfyUI.zip`. If GoFile is unavailable, put the same verified release there or set `H3_D10_ZIP` to its absolute path and rerun the install command. A new release needs updated checksums.
+- It installs the original source, cached caption, four model files and notices. Valid installed files are reused even if the archive has been removed. If an existing file differs, the installer stops so you can move it aside without losing changes.
+- It prepares the WanGP adapter under `/workspace/H3Depth/rowan_d10`. No ComfyUI installation is required. **WanGP’s base transformer and full FP16 video VAE are separate** and must be present in WanGP’s checkpoint folders.
+
+### Manual installation
+
+Without the download flag, `bash setup.sh install` accepts the smaller original `H3Depth.zip` beside `setup.sh` or at `H3_ZIP`. That archive contains the tools and caption only. Supply the four model files separately as needed. An existing source extraction at `/workspace/H3Depth/custom_nodes/h3_depth_tools` can also be reused.
+
+This installer adapts [enoky/WanGP-runpod](https://github.com/enoky/WanGP-runpod/blob/main/setup.sh). Keep this checkout separate from `/workspace/WanGP`. After pulling changes, run `bash setup.sh update`. To upgrade an older installation, run install once. Existing ComfyUI files are left untouched.
+
+In the tab click **Check requirements** after selecting exports. Start with a few seconds at 512 px. Use 1280 px and 124 frames per window for higher detail. Lower either setting if VRAM runs out.
 
 ## Model files
 
@@ -33,7 +51,7 @@ WanGP may install a quantized VAE by default. If needed, obtain the full FP16 vi
 
 ### Rowan D10 files
 
-Paths are relative to `/workspace/H3Depth/models`. The supplied ZIP includes the cached caption but no weights.
+Paths are relative to `/workspace/H3Depth/models`. The full GoFile release includes all four files.
 
 | File | Source or use |
 | --- | --- |
@@ -42,7 +60,7 @@ Paths are relative to `/workspace/H3Depth/models`. The supplied ZIP includes the
 | `depth_heads/h3_depth_head_2x_d10.safetensors` | Optional 2× pass |
 | `rowan_inpaint/Rowan_High-Depth_Inpaint_v1-Medium.pth` | Optional Rowan stereo inpainting |
 
-Obtain the D10 files from the model provider. Use only trusted weights. The original Rowan loader uses Python pickle.
+Use only trusted weights. The adapter uses PyTorch’s restricted weights-only loader for Rowan inpainting.
 
 ## License and credits
 
@@ -63,7 +81,7 @@ Override `H3_HOME`, `H3_MODELS` or `H3_OUTPUT` with absolute paths before both i
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_plugin tests.test_native tests.test_exports
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.

@@ -3,6 +3,7 @@
 #
 #   bash setup.sh            install (first run only) and launch the web UI
 #   bash setup.sh install    install / repair only
+#   bash setup.sh install --download-h3depth  also fetch and verify Rowan D10 tools and weights
 #   bash setup.sh start      launch only
 #   bash setup.sh update     pull the latest WanGP and refresh its dependencies
 #   bash setup.sh run ARGS   run "python wgp.py ARGS" in the WanGP environment (no web UI flags added)
@@ -695,7 +696,18 @@ PY
     log "In WanGP, or in the prompt app's LoRA box, use the file name: $file_name"
 }
 
+DOWNLOAD_H3DEPTH=0
+if [ "${1:-}" = "install" ]; then
+    case "${2:-}" in
+        --download-h3depth) DOWNLOAD_H3DEPTH=1 ;;
+        "") ;;
+        *) die "Usage: bash setup.sh install [--download-h3depth]" ;;
+    esac
+    [ "$#" -le 2 ] || die "Usage: bash setup.sh install [--download-h3depth]"
+fi
+
 case "${1:-all}" in
+    --download-h3depth) DOWNLOAD_H3DEPTH=1; do_install; do_start ;;
     all)     do_install; do_start ;;
     install) do_install; log "Done. Launch with: bash setup.sh start" ;;
     start)   do_start ;;
@@ -703,6 +715,6 @@ case "${1:-all}" in
     run)     shift; do_run "$@" ;;
     drive-setup) shift; do_drive_setup "$@" ;;
     get-lora) shift; do_get_lora "$@" ;;
-    -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "Unknown command '$1' (use: install, start, update, run, drive-setup, get-lora)" ;;
 esac
