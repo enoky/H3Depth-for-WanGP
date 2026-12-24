@@ -2,6 +2,8 @@
 
 **Original H3Depth work by [Rowan](https://ko-fi.com/rowan3d).**
 
+If H3Depth has helped you with a project, please consider [buying Rowan a coffee on Ko-fi](https://ko-fi.com/rowan3d) as a thank-you for sharing this work with the community.
+
 Generate relative video depth with MiniMax H3 and the D10 LoRA in a WanGP tab. Near objects are bright and distant objects are dark. The scale is consistent within a clip and does not represent metres.
 
 The plugin uses WanGP’s native MiniMax H3 transformer, video VAE, LoRA loader and GPU memory management. It opens the same checkpoint files in a cancellable worker using WanGP’s Python environment. It releases any resident WanGP model before loading the depth job. One inference run serves every export. No ComfyUI checkout, second Python environment or text encoder is needed.
