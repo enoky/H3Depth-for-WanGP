@@ -138,3 +138,47 @@ class NativeTests(unittest.TestCase):
         actual = torch.stack([layer(x).reshape(3, 2, 4) for layer in
                               (attn.to_q, attn.to_k, attn.to_v)], dim=2).flatten(1)
         torch.testing.assert_close(actual, base + delta, atol=1e-4, rtol=1e-5)
+
+
+class SamplingDeviceTests(unittest.TestCase):
+    @torch.inference_mode()
+    def test_seeded_noise_with_cuda_default(self):
+        from plugins.h3depth.worker import backend
+        from models.minimax_h3.transformer import patchify_video, VISUAL_COND_TIMESTEP
+        lv = backend().long_video
+        moments = torch.zeros(1, 48, 7, 4, 4)
+        frames = torch.zeros(22, 64, 64, 3)
+        vae = SimpleNamespace(device=torch.device("cpu"), latents_mean=torch.zeros(24),
+                              latents_std=torch.ones(24), model=SimpleNamespace(
+                                  encoder=torch.nn.Identity(), decoder=torch.nn.Identity(),
+                                  quant_conv=torch.nn.Identity()))
+        projection = torch.nn.Identity()
+        seen = []
+
+        def forward(video, audio, sigma, sigma_audio, cond, payload):
+            seen.append((video, audio, payload["cond_video_rows"]))
+            projection(video.new_zeros((28, 8)))
+            return torch.zeros_like(video), None
+
+        model = Mock(side_effect=forward, dtype=torch.float32, patch_size=(1, 2, 2),
+                     hidden_size=8, final_layer=SimpleNamespace(video_out=projection))
+        pipe = dict(vae=vae, model=model, manager=Mock(), timing={},
+                    caption=(torch.zeros(1, 1, 8), {"minimax_token_tags": torch.zeros(1)}))
+        # MMGP sets the default to CUDA even when an individual draw needs a CPU generator.
+        # All actual model tensors in this regression test stay on CPU.
+        previous = torch.get_default_device()
+        try:
+            torch.set_default_device("cuda")
+            with patch.object(lv, "guide_moments_trained", return_value=moments):
+                native.sample_window(pipe, frames, None, 17)
+        finally:
+            torch.set_default_device(previous)
+
+        video, audio, rows = seen[0]
+        rng = torch.Generator(device="cpu").manual_seed(17)
+        torch.testing.assert_close(video, torch.randn(video.shape, generator=rng))
+        torch.testing.assert_close(audio, torch.randn(audio.shape, generator=rng))
+        guide = patchify_video(lv.guide_from_moments(vae, moments, True), model.patch_size)
+        aug = VISUAL_COND_TIMESTEP
+        perturbation = torch.randn(rows.shape, generator=rng.manual_seed(17))
+        torch.testing.assert_close(rows, guide * aug + perturbation * (1 - aug))

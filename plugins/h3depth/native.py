@@ -120,7 +120,8 @@ def predict(model, caption, guide, noise, audio, clean, mask, seed):
     cond, metadata = caption
     aug = VISUAL_COND_TIMESTEP
     rows = patchify_video(guide.float(), model.patch_size)
-    perturbation = torch.randn(rows.shape, generator=torch.Generator().manual_seed(seed))
+    rng = torch.Generator(device="cpu").manual_seed(seed)
+    perturbation = torch.randn(rows.shape, device="cpu", dtype=torch.float32, generator=rng).to(rows.device)
     payload = dict(fps=24, attention_sparsity=1.0, text_token_tags=metadata["minimax_token_tags"],
                    keyframes=[dict(anchor="first", latent_frame_count=guide.shape[2])],
                    cond_video_rows=rows * aug + perturbation * (1 - aug))
@@ -161,12 +162,14 @@ def sample_window(pipe, frames, ctx, seed, soft=0, guide_prefix=None):
     vae.model.encoder.cpu()
     vae.model.quant_conv.cpu()
     lv.check_finite("guide moments", moments)
-    guide = lv.guide_from_moments(vae, moments, True)
+    # MMGP defaults allocations to CUDA. Rowan uses a seeded CPU generator.
+    with torch.device("cpu"):
+        guide = lv.guide_from_moments(vae, moments, True)
     encoded = time.perf_counter()
-    rng = torch.Generator().manual_seed(seed)
-    noise = torch.randn(guide.shape, generator=rng).to(device)
+    rng = torch.Generator(device="cpu").manual_seed(seed)
+    noise = torch.randn(guide.shape, device="cpu", dtype=torch.float32, generator=rng).to(device)
     audio = torch.randn((1, 32, 2, round(len(frames) / lv.FPS * lv.AUDIO_LATENT_FPS)),
-                        generator=rng).to(device)
+                        device="cpu", dtype=torch.float32, generator=rng).to(device)
     clean = torch.zeros_like(noise)
     mask = torch.ones((1, 1, noise.shape[2], 1, 1), device=device)
     if ctx is not None:
