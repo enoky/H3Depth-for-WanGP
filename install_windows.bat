@@ -14,7 +14,7 @@ winget install --exact --id astral-sh.uv --source winget || goto fail
 set "PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%"
 where uv.exe >nul 2>nul || goto fail
 :ready
-uv run --no-config --no-project --isolated --python 3.11 python -X utf8 install_windows.py %MODE%
+uv run --no-config --no-project --isolated --python 3.11 python -X utf8 install_local.py %MODE%
 if errorlevel 1 goto fail
 popd
 pause

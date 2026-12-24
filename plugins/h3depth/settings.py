@@ -4,7 +4,10 @@ import shutil
 import sys
 from pathlib import Path
 
-DEFAULT_HOME = Path(__file__).resolve().parents[2] / "H3Depth" if os.name == "nt" else Path("/workspace/H3Depth")
+DEFAULT_HOME = Path(__file__).resolve().parents[2] / "H3Depth"
+# RunPod exports H3_HOME. Retain the previous fallback for manual pod launches.
+if os.name != "nt" and not DEFAULT_HOME.exists() and Path("/workspace/H3Depth").is_dir():
+    DEFAULT_HOME = Path("/workspace/H3Depth")
 HOME = Path(os.getenv("H3_HOME", DEFAULT_HOME)).resolve()
 MODELS = Path(os.getenv("H3_MODELS", HOME / "models")).resolve()
 OUTPUT = Path(os.getenv("H3_OUTPUT", "outputs/H3Depth")).resolve()

@@ -22,6 +22,29 @@ Setup uses WinGet for missing uv, FFmpeg and Git (Git is only needed for fresh i
 
 If GoFile is unavailable, put the original [H3Depth_D10_ComfyUI.zip](https://gofile.io/d/dWSvnd8L) beside `install_windows.bat`. After WanGP's environment is installed, choose **Y** to retry the plugin setup or to upgrade the plugin. Keep the setup folder to reuse the downloaded archive. For batch processing, enter local paths such as `D:\Videos` and `D:\Results`.
 
+## Local Linux setup
+
+Use x86-64 Linux with Bash, a CUDA-capable NVIDIA GPU and a current driver. Allow at least 35 GB for a fresh installation plus space for caches and exports. Review the [MiniMax H3 license](LICENSE_MiniMax-H3.txt) before downloading the weights.
+
+Close WanGP and extract this repository into a separate writable folder. Open a terminal in that folder and run as your normal user.
+
+```bash
+bash install_linux.sh
+```
+
+- **Yes** — Enter the existing WanGP directory containing `wgp.py`. Setup detects the active environment or asks for its Python path, for example `~/WanGP/venv/bin/python`. It keeps existing packages and compatible checkpoints. WanGP must already support MiniMax H3.
+- **No** — Choose a new or empty directory. The default is `~/WanGP`. Setup clones WanGP and runs its hardware-specific installer with `setup.py install --env uv --auto`. It creates the environment in `env_uv` and an executable `Start_H3Depth.sh` in the WanGP folder.
+
+Setup checks for FFmpeg with libx264, FFprobe and Git for fresh installations. It uses APT, DNF or pacman for missing system tools and may ask for sudo. On other distributions install the missing packages manually. If uv is missing, setup installs it under `~/.local/bin` using Astral's installer.
+
+Both paths verify Rowan's D10 files in `WanGP/H3Depth`, download missing H3 checkpoints into the configured checkpoint directory and enable the plugin. Setup saves an existing config as `wgp_config.before-h3depth.json` before first enabling H3Depth. If GoFile is unavailable, put the original [H3Depth_D10_ComfyUI.zip](https://gofile.io/d/dWSvnd8L) beside `install_linux.sh`. Once the WanGP environment exists, choose **Yes** to retry or upgrade.
+
+After **Ready**, start an existing installation as usual. For a new installation at the default location, run the following command, then open **H3Depth** and click **Check requirements**.
+
+```bash
+~/WanGP/Start_H3Depth.sh
+```
+
 ## RunPod setup
 
 Use a Linux NVIDIA pod with persistent storage at `/workspace` and HTTP port 7860. The original workflow reports a 16 GB RTX 4080 and 64 GB system RAM. Reserve at least 3 GB for the D10 archive and extracted files in addition to WanGP, its checkpoints and your exports.
@@ -124,7 +147,7 @@ Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep ma
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows tests.test_linux
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.

@@ -1,4 +1,4 @@
-"""Windows setup. Run via install_windows.bat, outside the WanGP environment."""
+"""Shared local setup for install_linux.sh and install_windows.bat."""
 import json
 import os
 from pathlib import Path
@@ -13,19 +13,24 @@ import prepare_rowan
 from plugins.h3depth.settings import BASE
 
 ROOT = Path(__file__).resolve().parent
+WINDOWS = os.name == "nt"
 UPSTREAM = "https://github.com/deepbeepmeep/WanGP.git"
 
 
-def ask_path(prompt, default=None):
+def ask_path(prompt, default=None, *, interpreter=False):
     value = input(prompt + (f" [{default}]" if default else "") + ": ").strip().strip('"')
     if not value and not default:
         raise ValueError("A path is required.")
-    return Path(value or default).expanduser().resolve()
+    path = Path(value or default).expanduser()
+    # Resolving bin/python symlinks loses the virtual environment on Linux.
+    return path.absolute() if interpreter else path.resolve()
 
 
 def require_tools(names, package):
     if all(shutil.which(name) for name in names):
         return
+    if not WINDOWS:
+        raise RuntimeError(f"Install {', '.join(names)} and rerun install_linux.sh.")
     print(f"Installing {package} with WinGet...", flush=True)
     subprocess.run(["winget", "install", "--exact", "--id", package, "--source", "winget"], check=True)
     # The parent process keeps its original PATH after a WinGet install.
@@ -43,15 +48,17 @@ def require_tools(names, package):
 
 
 def fresh_install(root):
-    if any(ch in str(root) for ch in '%!'):
+    # Upstream setup.py interpolates the environment path in shell commands.
+    if not WINDOWS and any(ch in str(root) for ch in '"$`\\'):
+        raise ValueError("Choose a WanGP path without shell expansion characters.")
+    if WINDOWS and any(ch in str(root) for ch in '%!'):
         raise ValueError("Choose a WanGP path without % or ! for the Windows setup scripts.")
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise ValueError("Fresh setup requires a new or empty folder. Choose Yes to reuse WanGP.")
     require_tools(["git"], "Git.Git")
     root.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--depth", "1", UPSTREAM, str(root)], check=True)
-    # Same automatic hardware profiles as scripts/install.bat. uv supplies the
-    # selected Python version without requiring a separate Windows py launcher.
+    # Use the hardware profiles from WanGP’s install scripts with uv-managed Python.
     subprocess.run([sys.executable, "-X", "utf8", "setup.py", "install", "--env", "uv", "--auto"],
                    cwd=root, check=True)
 
@@ -68,7 +75,7 @@ def find_python(root):
             path = Path(result.stdout.strip().splitlines()[-1])
             if path.is_file():
                 return path
-    return ask_path("Full path to the python.exe used by WanGP")
+    return ask_path("Full path to the Python executable used by WanGP", interpreter=True)
 
 
 def enable_plugin(root, config):
@@ -117,14 +124,28 @@ def install(root, fresh):
         raise ValueError("Select the WanGP folder containing wgp.py with MiniMax H3 support.")
     config_path = root / "wgp_config.json"
     config = json.loads(config_path.read_text(encoding="utf-8-sig")) if config_path.exists() else {}
-    python = root / "env_uv/Scripts/python.exe" if fresh else find_python(root)
+    executable = "env_uv/Scripts/python.exe" if WINDOWS else "env_uv/bin/python"
+    python = root / executable if fresh else find_python(root)
     print(f"Using WanGP interpreter {python}", flush=True)
     subprocess.run([python, "-I", "-c",
                     "import sys, torch, gradio, huggingface_hub, safetensors; "
                     "print(torch.cuda.get_device_name() if torch.cuda.is_available() else "
                     "sys.exit('WanGP needs CUDA-enabled PyTorch and an NVIDIA driver.'))"],
                    cwd=root, check=True)
-    if fresh:
+    if fresh and not WINDOWS:
+        launcher = root / "Start_H3Depth.sh"
+        launcher.write_text("""#!/usr/bin/env bash
+set -e
+cd -- "$(dirname -- "$0")"
+source env_uv/bin/activate
+while true; do
+    env_uv/bin/python wgp.py "$@" && exit 0
+    status=$?
+    if [[ $status != 42 ]]; then exit "$status"; fi
+done
+""", encoding="utf-8")
+        launcher.chmod(0o755)
+    elif fresh:
         launcher = root / "Start_H3Depth.bat"
         launcher.write_text('@echo off\ncd /d "%~dp0"\ncall "env_uv\\Scripts\\activate.bat" || exit /b 1\n'
                             ':run\n"env_uv\\Scripts\\python.exe" wgp.py %*\n'
@@ -155,4 +176,4 @@ if __name__ == "__main__":
                 ask_path("Existing WanGP folder containing wgp.py"))
         install(root, fresh)
     except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
-        sys.exit(f"Windows setup failed: {exc}")
+        sys.exit(f"Local setup failed: {exc}")

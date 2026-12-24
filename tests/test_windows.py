@@ -5,11 +5,14 @@ import tempfile
 import unittest
 from unittest.mock import patch, Mock
 
-import install_windows as setup
+import install_local as setup
 
 
 class WindowsTests(unittest.TestCase):
     def setUp(self):
+        windows = patch.object(setup, "WINDOWS", True)
+        windows.start()
+        self.addCleanup(windows.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "WanGP with spaces"
