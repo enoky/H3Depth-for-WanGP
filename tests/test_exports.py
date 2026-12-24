@@ -5,6 +5,9 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
+
+import numpy as np
 
 from plugins.h3depth import worker
 
@@ -45,3 +48,38 @@ class ExportTest(unittest.TestCase):
                 if path.suffix == ".mkv":
                     self.assertEqual(streams[0]["pix_fmt"], "gray16le")
                     self.assertEqual(streams[0]["codec_name"], "ffv1")
+
+    def test_stereo_crop(self):
+        export = worker.backend().export3d
+        from rowan_d10 import rowan_inpaint
+        # A horizontal ramp makes repeated edge columns easy to detect.
+        rgb = np.broadcast_to(np.arange(200, dtype=np.uint8)[None, :, None], (100, 200, 3)).copy()
+        far = np.zeros((100, 200), dtype=np.uint16)
+        depth = dict(source=dict(path="ramp", width=200, height=100), fps="24", frames=1)
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(export, "_src_reader"), patch.object(export, "_depth_reader"),
+              patch.object(export, "_frames", return_value=[(rgb, far)]),
+              patch.object(export.video_io, "VideoWriter") as writer,
+              patch.object(export, "_inpaint_model"), patch.object(rowan_inpaint, "Inpainter") as inp):
+            writer.return_value.count = 1
+            for mode, cross in (("stretch", False), ("inpaint", True)):
+                writer.return_value.put.reset_mock()
+                # Simulate a delayed inpaint result emitted at end of stream.
+                def defer(left, right, *masks):
+                    inp.return_value.flush.return_value = [(left, right, None)]
+                    return []
+                inp.return_value.push.side_effect = defer
+                export.save_3d(depth, mode, str(Path(tmp) / mode), cross_eyed=cross,
+                               strength=40, convergence=1, smooth=0, edge_x=0, edge_y=0,
+                               dilate_out=0, dilate_in=0, long_side=0, inpaint_path=None,
+                               inpaint_size=0, crf=16, use_audio=False)
+                writer.return_value.put.assert_called_once()
+                pair = writer.return_value.put.call_args.args[0]
+                self.assertEqual(pair.shape, (100, 400, 3))
+                first, second = np.split(pair[50, :, 0], 2)
+                left, right = (second, first) if cross else (first, second)
+                np.testing.assert_allclose(left[[0, -1]], [80, 199], atol=1)
+                np.testing.assert_allclose(right[[0, -1]], [0, 119], atol=1)
+                for eye in (left, right):
+                    self.assertGreater(int(eye[10]) - int(eye[0]), 4)
+                    self.assertGreater(int(eye[-1]) - int(eye[-11]), 4)

@@ -27,6 +27,8 @@ class PluginTests(TestCase):
             self.app.state = gr.State({})
             self.app.build()
         self.assertIn("H3Depth", self.app.tabs)
+        layout, = [c for c in ui.blocks.values() if getattr(c, "label", None) == "Stereo layout"]
+        self.assertEqual(layout.value, "Parallel")
         self.assertTrue(any(getattr(c, "value", None) == "Generate depth" for c in ui.blocks.values()))
 
     def test_optional_weights(self):

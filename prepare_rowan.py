@@ -12,6 +12,23 @@ def splice(source, start, end, replacement=""):
     return source[:a] + replacement + source[b:]
 
 
+# Insert after the RGBD branch and before eye packing, including inpaint flushes.
+STEREO_EMIT = """    # Bound abs(k * (nearness - convergence)) for every frame, nearness in [0, 1].
+    margin = math.ceil(k * max(convergence, 1.0 - convergence))
+    top = min(round(h * margin / w), (h - 1) // 2)
+    settings["crop_per_side_px"] = {"horizontal": margin, "vertical": top}
+
+    def crop_eye(eye):
+        if not margin:
+            return eye
+        region = eye[..., top:h-top, margin:w-margin]
+        return F.interpolate(region, size=(h, w), mode="bicubic", align_corners=False)
+
+    def emit(left, right):
+        left, right = crop_eye(left), crop_eye(right)
+"""
+
+
 def prepare(src, dst):
     def read(name):
         return (src / name).read_text(encoding="utf-8")
@@ -44,6 +61,7 @@ def prepare(src, dst):
     save("head_c.py", head.split("class TokenCapture:")[0])
     export = splice(read("export3d.py"), "    import comfy.model_management", "def _blur(",
                     '    return torch.device("cuda" if torch.cuda.is_available() else "cpu")\n\n\n')
+    export = splice(export, "    def emit(left, right):", "        pair = torch.cat", STEREO_EMIT)
     save("export3d.py", export)
 
     # Preserve motion packing, guide tiling, window handover, streaming and the 2x pass.

@@ -154,9 +154,10 @@ class H3DepthPlugin(WAN2GPPlugin):
                 invert = gr.Checkbox(label="Invert depth exports")
                 debug = gr.Checkbox(label="Show window and motion overlay in comparison")
                 with gr.Accordion("Stereo and RGBD", open=False):
-                    layout = gr.Radio(["Cross-eyed", "Parallel"], value="Cross-eyed", label="Stereo layout")
+                    layout = gr.Radio(["Parallel", "Cross-eyed"], value="Parallel", label="Stereo layout")
                     strength = gr.Slider(0.1, 40, 5, step=0.1, label="Strength · %")
-                    convergence = gr.Slider(0, 1, 0.5, step=0.01, label="Convergence")
+                    convergence = gr.Slider(0, 1, 0.5, step=0.01, label="Convergence",
+                                            info="Stereo exports automatically crop both eyes to hide stretched borders.")
                     size3d = gr.Slider(0, 4096, 0, step=32, label="Output long side · 0 keeps source size")
                 verify = gr.Button("Check requirements")
                 report = gr.Textbox(label="Requirements", interactive=False, value=check(False, LABELS[:2]))

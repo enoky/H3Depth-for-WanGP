@@ -77,7 +77,9 @@ See the [D10 training data and dataset licenses](TRAINING_DATA.md) and [individu
 
 Upload a video, set start and end in seconds or timecode, and choose 24 fps (training rate) or source rate. Auto motion packing uses more samples on rapid movement. Context and handover are limited internally to fit the window. The optional 2× head uses a second pass and benefits from high-resolution sources.
 
-The defaults produce a lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, cross-eyed or parallel stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. Each successful job gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
+Stereo exports automatically crop the replicated side borders after warping or inpainting. Both eyes use the same centered crop for the entire clip, based on strength and convergence. The plugin trims the top and bottom proportionally and restores the requested output size. Higher strength or convergence farther from 0.5 tightens the framing. RGBD, comparison and depth files keep their original framing.
+
+The defaults produce a lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, parallel (default) or cross-eyed stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. Each successful job gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
 
 Override `H3_HOME`, `H3_MODELS` or `H3_OUTPUT` with absolute paths before both install and start. `H3_MODELS` controls the Rowan files only. WanGP settings such as `WANGP_DIR`, `WANGP_PORT`, `WANGP_REF` and `WANGP_STACK` remain available. Use the default output location unless an alternate path is permitted by your Gradio installation.
 
