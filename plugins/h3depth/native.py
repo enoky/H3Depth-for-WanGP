@@ -80,17 +80,31 @@ class DepthVAE:
         return self.model.quant_conv(self.model.encoder(clip))
 
     def _adaptive_decode(self, z):
-        # Keep a seven-latent depth head pass bounded. Stitch using WanGP's spatial
-        # blend before Rowan's decoder applies temporal overlap and pixel normalization.
+        # H3's ViT decoder produces a visible patch grid above 256 px. This
+        # limit is independent of the larger tiles used for guide encoding.
         scale = self.model.decoder.patch_size
-        h, w = z.shape[-2:]
-        if max(h, w) * scale <= 512:
+        height, width = (n * scale for n in z.shape[-2:])
+        if max(height, width) <= 256:
             return self._decode_tile(z)
-        ys, heights, y_overlap = self.model._split_tiles(h * scale, 512, 64)
-        xs, widths, x_overlap = self.model._split_tiles(w * scale, 512, 64)
-        tiles = [[self._decode_tile(z[..., y//scale:(y+dy)//scale, x//scale:(x+dx)//scale])
-                  for x, dx in zip(xs, widths)] for y, dy in zip(ys, heights)]
-        return self.model._stitch_tiles(tiles, y_overlap, x_overlap)
+        ys, heights, y_overlap = self.model._split_tiles(height, 256, 64)
+        xs, widths, x_overlap = self.model._split_tiles(width, 256, 64)
+        canvas = None
+        for i, (y, dy) in enumerate(zip(ys, heights)):
+            # Save the previous row before overwriting it. At intersections
+            # both neighbours must include their already blended overlaps.
+            above = canvas[..., y:y + y_overlap[i-1], :].clone() if i else None
+            for j, (x, dx) in enumerate(zip(xs, widths)):
+                tile = self._decode_tile(z[..., y//scale:(y+dy)//scale, x//scale:(x+dx)//scale])
+                if canvas is None:
+                    canvas = tile.new_empty((*tile.shape[:-2], height, width))
+                if i:
+                    tile = self.blend(above[..., x:x+dx], tile, y_overlap[i-1], dim=-2)
+                if j:
+                    left = canvas[..., y:y+dy, x:x+x_overlap[j-1]]
+                    tile = self.blend(left, tile, x_overlap[j-1], dim=-1)
+                canvas[..., y:y+dy, x:x+dx].copy_(tile)
+                del tile
+        return canvas
 
     def _decode_tile(self, z):
         from rowan_d10.depth_head import run_head

@@ -105,6 +105,32 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(result.shape, (1, 3, 28, 4, 4))
         self.assertFalse(decoder.transformer_blocks[35]._forward_pre_hooks)
 
+    def test_depth_tile_size_and_blending(self):
+        from models.minimax_h3.components.video_autoencoder import AutoencoderKLMiniMaxH3
+        model = AutoencoderKLMiniMaxH3.__new__(AutoencoderKLMiniMaxH3)
+        model.spatial_compression_ratio = 16
+        model.decoder = SimpleNamespace(patch_size=16)
+        adapter = native.DepthVAE.__new__(native.DepthVAE)
+        adapter.model, adapter.blend = model, model._blend
+        sizes = []
+
+        def decode(z):
+            sizes.append(z.shape[-2:])
+            return z.repeat_interleave(16, -2).repeat_interleave(16, -1)
+
+        adapter._decode_tile = decode
+        z = torch.arange(48 * 80, dtype=torch.float32).reshape(1, 1, 1, 48, 80)
+        result = adapter._adaptive_decode(z)
+        self.assertEqual(set(sizes), {(16, 16)})
+        torch.testing.assert_close(result, decode(z))
+
+        # Four constant tiles with 128 px overlaps contribute equally at the centre.
+        values = iter((0., 1., 2., 3.))
+        adapter._decode_tile = lambda z: z.new_full((1, 1, 1, 256, 256), next(values))
+        result = adapter._adaptive_decode(z[..., :24, :24])
+        self.assertEqual(result.shape[-2:], (384, 384))
+        self.assertEqual(result[..., 192, 192].item(), 1.5)
+
     @torch.inference_mode()
     def test_split_convrot_decoder(self):
         from shared.qtypes.int8_convrot import (QLinearInt8ConvRot, Int8ConvRotWeightTensor,

@@ -52,6 +52,8 @@ The plugin prefers WanGP's default INT8 ConvRot VAE. It checks the `minimax_h3` 
 
 D10 updates only the last four blocks of the full 36-block decoder and the output projection. The plugin converts the affected INT8 projections to floating point in memory, restores their original input basis and maps Rowan’s attention updates to WanGP’s separate query, key and value projections. Earlier blocks stay quantized. The checkpoint on disk is unchanged. Light and Sol VAEs, FL2VA, distilled checkpoints and renamed ComfyUI files are unsupported.
 
+The H3 decoder uses tiles up to 256 px wide and tall with at least 64 px of overlap. Larger decoder tiles can leave a visible grid along depth edges. You can keep the processing resolution at 1280 px. Regenerate affected clips after updating the plugin.
+
 ### Rowan D10 files
 
 Paths are relative to `/workspace/H3Depth/models`. The full GoFile release includes all four files.
