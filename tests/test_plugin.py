@@ -64,7 +64,7 @@ class PluginTests(TestCase):
              mock.patch.object(plugin, "execute", return_value=[("Complete", None, None)]) as run:
             results = list(self.app.generate(state, None, "0", "end", "24 fps", 512, 124, 12, 5,
                                 42, "Auto", 1, False, plugin.LABELS[:2], True, False, False,
-                                "Parallel", 5, 0.5, 0, True, str(self.root), str(self.root / "output"),
+                                "Parallel", 5, 0.5, 0, True, str(self.root), str(self.root / "output"), -1, True,
                                 SimpleNamespace(session_hash="a")))
         self.assertIn("2/2 completed", results[-1][0])
         self.assertEqual([Path(call.args[0]["source"]).name for call in run.call_args_list], ["a.mov", "b.mp4"])
@@ -78,7 +78,7 @@ class PluginTests(TestCase):
             with self.assertRaisesRegex(RuntimeError, "failed"):
                 list(self.app.generate(state, __file__, "0", "end", "24 fps", 512, 124, 12, 5,
                                        42, "Auto", 1, False, plugin.LABELS[:1], True, False, False,
-                                       "Parallel", 5, 0.5, 0, False, "", "", SimpleNamespace(session_hash="a")))
+                                       "Parallel", 5, 0.5, 0, False, "", "", -1, False, SimpleNamespace(session_hash="a")))
         self.assertFalse(state["gen"].get("process_status"))
         self.assertFalse(self.app.jobs)
 

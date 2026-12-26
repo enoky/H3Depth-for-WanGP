@@ -122,13 +122,19 @@ The defaults produce a lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4
 
 Override `H3_HOME`, `H3_MODELS` or `H3_OUTPUT` with absolute paths before both install and start. `H3_MODELS` controls the Rowan files only. WanGP settings such as `WANGP_DIR`, `WANGP_PORT`, `WANGP_REF` and `WANGP_STACK` remain available. Use the default output location unless an alternate path is permitted by your Gradio installation.
 
+### Memory settings
+
+**Transformer memory profile** defaults to WanGP’s current video profile, including a forced launch profile. Pick a profile from 0 through 5 (including 3+ and 4+) to override it for this run. H3Depth leaves WanGP’s saved settings unchanged. It uses Profile 5 if the host supplies no usable profile. The worker follows WanGP’s video preload settings and allocator selection when available. Dynamic preload requires MMGP’s optimized VRAM allocator. The VAE still uses separate tiling and offloading.
+
 ### Batch processing
 
 1. Enable **Batch process a folder** in the H3Depth tab.
 2. Enter absolute paths on the WanGP server, for example `/workspace/videos` and `/workspace/results`. H3Depth creates the output directory if needed. Only give trusted users access to the tab because it can read and write server files.
 3. Choose the exports and click **Generate depth**. The same time range and settings apply to each video. Leave Start at `0` and End at `end` for full clips.
 
-H3Depth takes a snapshot of supported video files directly inside the input folder and processes them in filename order, one worker per video. It skips subfolders and symbolic links. Check **Job status** for progress and failed filenames. A failed clip does not stop the batch. **Cancel** stops the current worker and the remaining queue. Completed files stay on disk. Retrieve batch outputs from the selected server directory.
+H3Depth takes a snapshot of supported video files directly inside the input folder and processes them in filename order. It skips subfolders and symbolic links. Check **Job status** for progress and failed filenames. A failed clip does not stop the batch. **Cancel** stops the current worker and the remaining queue. Completed files stay on disk. Retrieve batch outputs from the selected server directory.
+
+**Keep models loaded between videos** is on by default for folder batches. The worker loads the transformer, VAE and D10 weights once and reuses them. Between clips it frees temporary tensors and moves models out of GPU memory as needed. Expect system RAM to remain in use until the batch finishes or you cancel. If a worker crashes, the next clip starts in a new worker. Disable the checkbox for a separate process per clip. Single uploads always release their worker when finished.
 
 For `concert.mov`, the selected exports use these paths relative to the output directory. Single uploads follow the same naming inside their individual job folders.
 
@@ -149,7 +155,7 @@ Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep ma
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows tests.test_linux
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows tests.test_linux tests.test_reuse
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.

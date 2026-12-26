@@ -1,9 +1,11 @@
 """WanGP tab for single-video and folder-based H3Depth jobs."""
+from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from uuid import uuid4
@@ -17,6 +19,44 @@ from . import batch, settings as cfg
 ID = "H3Depth"
 LABELS = list(cfg.FORMATS)
 PACKING = {"Auto": 0, "Normal": 4, "Sharper": 2, "Sharpest": 1}
+PROFILES = {"Use WanGP video profile": -1, "0 · Auto": 0, "1 · High RAM / high VRAM": 1,
+            "2 · High RAM / low VRAM": 2, "3 · Low RAM / high VRAM": 3,
+            "3+ · Very low RAM / high VRAM": 3.5, "4 · Low RAM / low VRAM": 4,
+            "4+ · One part at a time": 4.5, "5 · Very low RAM / low VRAM": 5}
+
+
+def startup_options():
+    # MMGP dynamic preload needs the same allocator in the isolated interpreter.
+    # Forward only memory options, never WanGP credentials or unrelated flags.
+    try:
+        from shared.cuda_memory import VRAM_ALLOCATOR
+    except ImportError:
+        return []
+    options = ["--vram-allocator", VRAM_ALLOCATOR]
+    for index, arg in enumerate(sys.argv):
+        name, sep, value = arg.partition("=")
+        if name in ("--max-ram", "--max-vram", "--ram-allocator", "--config"):
+            if sep or index + 1 < len(sys.argv):
+                options.extend([name, value if sep else sys.argv[index + 1]])
+    return options
+
+
+def memory_settings(host, override):
+    profile = override
+    if profile == -1:
+        getter = getattr(host, "get_default_profile", None)
+        config = getattr(host, "server_config", None) or {}
+        profile = getter("video") if getter else config.get("video_profile", config.get("profile", 5))
+    try:
+        profile = float(profile)
+    except (TypeError, ValueError):
+        profile = 5
+    if profile == -1 or profile not in PROFILES.values():
+        profile = 5
+    budget = getattr(host, "preload_budget", None)
+    dynamic = getattr(host, "dynamic_preload", None)
+    return dict(profile=profile, preload=int(budget("video")) if budget else 0,
+                dynamic=bool(dynamic(int(profile), "video")) if dynamic else profile in (0, 1, 3, 3.5))
 
 
 def check(upscale, choices):
@@ -28,9 +68,9 @@ def check(upscale, choices):
     return f"WanGP Ref2VA Pruned · {paths['unet']}\nVideo VAE · {paths['vae']}"
 
 
-def tail(path):
+def tail(path, start=0):
     with path.open("rb") as stream:
-        stream.seek(max(0, path.stat().st_size - 4096))
+        stream.seek(max(start, path.stat().st_size - 4096))
         return stream.read().decode(errors="replace")
 
 
@@ -53,48 +93,94 @@ def stop_worker(proc):
     proc.wait()
 
 
-def execute(job, cancel):
+class Worker:
+    """One subprocess per batch or clip. Only send another request after publication."""
+    def __init__(self, root, reuse):
+        self.folder = tempfile.TemporaryDirectory(dir=root, prefix=".h3depth-worker-")
+        self.log = Path(self.folder.name) / "worker.log"
+        self.reuse = reuse
+        self.proc = None
+
+    def close(self):
+        self.stop()
+        self.folder.cleanup()
+
+    def stop(self, abort=False):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        if proc.stdin:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        if not abort and proc.poll() is None:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.poll() is None or proc.returncode:
+            stop_worker(proc)
+
+    def process(self, request, cancel):
+        if self.proc and self.proc.poll() is not None:
+            self.stop()
+        offset = self.log.stat().st_size if self.proc else 0
+        done = request.with_suffix(".done")
+        try:
+            if self.proc is None:
+                args = [str(cfg.PYTHON), "-I", "-X", "utf8", "-u",
+                        str(Path(__file__).with_name("worker.py")), str(request)]
+                if self.reuse:
+                    args.append("--batch")
+                with self.log.open("wb") as out:
+                    self.proc = subprocess.Popen(
+                        args, stdin=subprocess.PIPE if self.reuse else subprocess.DEVNULL,
+                        start_new_session=os.name != "nt", stdout=out, stderr=subprocess.STDOUT)
+            else:
+                self.proc.stdin.write((json.dumps(str(request)) + "\n").encode("ascii"))
+                self.proc.stdin.flush()
+            last = None
+            while self.proc.poll() is None:
+                if self.reuse and done.exists():
+                    break
+                if cancel.wait(0.4):
+                    self.stop(abort=True)
+                    return
+                for line in reversed(tail(self.log, offset).splitlines()):
+                    if line.startswith("H3> "):
+                        if line != last:
+                            last = line
+                            yield line[4:], None, None
+                        break
+            detail = tail(self.log, offset)
+            if self.proc.returncode or (self.reuse and not done.exists()):
+                print(detail, flush=True)
+                hint = " Lower the long side or window size." if "out of memory" in detail.lower() else ""
+                raise gr.Error(f"H3Depth exited with code {self.proc.returncode}.{hint}\n{detail[-800:]}")
+            return next((s[4:] for s in reversed(detail.splitlines()) if s.startswith("H3> ")), "")
+        except BaseException:
+            self.stop(abort=True)
+            raise
+
+
+def execute(job, cancel, worker=None):
     root = Path(job["destination"]) if "destination" in job else cfg.OUTPUT
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix=".h3depth-") as folder:
         work = Path(folder)
         request = work / "request.json"
         request.write_text(json.dumps(job))
-        log = work / "worker.log"
-        last = "Starting H3Depth"
-        yield last, None, None
+        profile = job.get("memory", {}).get("profile", 5)
+        yield f"Starting H3Depth · Profile {profile:g}", None, None
         if cancel.is_set():
             yield "Cancelled", None, None
             return
-        with log.open("wb") as out:
-            proc = subprocess.Popen(
-                [str(cfg.PYTHON), "-I", "-X", "utf8", "-u", str(Path(__file__).with_name("worker.py")), str(request)],
-                start_new_session=os.name != "nt", stdout=out, stderr=subprocess.STDOUT)
-            try:
-                while proc.poll() is None:
-                    if cancel.wait(0.5):
-                        break
-                    for line in reversed(tail(log).splitlines()):
-                        if line.startswith("H3> "):
-                            if line != last:
-                                last = line
-                                yield line[4:], None, None
-                            break
-            finally:
-                # The process group also owns any active ffmpeg readers and writers.
-                if proc.poll() is None or proc.returncode:
-                    stop_worker(proc)
+        with (nullcontext(worker) if worker else closing(Worker(root, False))) as active:
+            summary = yield from active.process(request, cancel)
         if cancel.is_set():
             yield "Cancelled", None, None
             return
-        if proc.returncode:
-            detail = tail(log)
-            print(detail, flush=True)
-            hint = " Lower the long side or window size." if "out of memory" in detail.lower() else ""
-            raise gr.Error(f"H3Depth exited with code {proc.returncode}.{hint}\n{detail[-800:]}")
-        request.unlink()
-        summary = next((s[4:] for s in reversed(tail(log).splitlines()) if s.startswith("H3> ")), "")
-        log.unlink()
         if "destination" in job:
             batch.publish(work, root, job)
             yield f"Complete · {summary}", None, None
@@ -111,6 +197,13 @@ def execute(job, cancel):
 
 
 def execute_batch(job, videos, destination, cancel):
+    destination.mkdir(parents=True, exist_ok=True)
+    with (closing(Worker(destination, True)) if job.get("reuse") else nullcontext()) as worker:
+        summary = yield from batch_items(job, videos, destination, cancel, worker)
+    yield summary, None, None
+
+
+def batch_items(job, videos, destination, cancel, worker):
     failed = []
     completed = 0
     total = len(videos)
@@ -119,7 +212,7 @@ def execute_batch(job, videos, destination, cancel):
             break
         item = dict(job, source=str(video), destination=str(destination))
         try:
-            for message, _, _ in execute(item, cancel):
+            for message, _, _ in execute(item, cancel, worker):
                 yield f"[{index}/{total}] {video.name} · {message} · {len(failed)} failed", None, None
             if message == "Cancelled":
                 break
@@ -131,14 +224,15 @@ def execute_batch(job, videos, destination, cancel):
             yield f"[{index}/{total}] Failed · {failed[-1]}", None, None
     status = "Cancelled" if cancel.is_set() else "Batch finished"
     summary = f"{status} · {completed}/{total} completed · {len(failed)} failed\nSaved to {destination}"
-    yield "\n".join([summary, *failed]), None, None
+    return "\n".join([summary, *failed])
 
 
 class H3DepthPlugin(WAN2GPPlugin):
     def setup_ui(self):
         self.jobs = {}
         self.request_component("state")
-        self.request_global("release_model")
+        for name in ("release_model", "get_default_profile", "server_config", "preload_budget", "dynamic_preload"):
+            self.request_global(name)
         self.add_tab(tab_id=ID, label=ID, component_constructor=self.build)
 
     def cancel(self, request: gr.Request):
@@ -148,7 +242,8 @@ class H3DepthPlugin(WAN2GPPlugin):
 
     def generate(self, state, source, start, end, rate, size, window, context, blend,
                  seed, packing, sensitivity, upscale, choices, audio, invert, debug,
-                 layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, request: gr.Request):
+                 layout, strength, convergence, size3d, folder_mode, input_dir, output_dir,
+                 profile, reuse, request: gr.Request):
         if not choices:
             raise gr.Error("Select at least one export.")
         if not folder_mode and (not source or not Path(source).is_file()):
@@ -166,7 +261,8 @@ class H3DepthPlugin(WAN2GPPlugin):
                    seed=int(seed), packing=PACKING[packing], sensitivity=sensitivity,
                    upscale=upscale, formats=formats, audio=audio, invert=invert, debug=debug,
                    cross=layout == "Cross-eyed", strength=strength, convergence=convergence,
-                   size3d=int(size3d))
+                   size3d=int(size3d), memory=memory_settings(self, profile), startup=startup_options(),
+                   reuse=folder_mode and reuse)
         if not try_acquire_GPU_ressources(state, ID, ID):
             raise gr.Error("WanGP is using the GPU. Try again after the current job finishes.")
         try:
@@ -194,6 +290,8 @@ class H3DepthPlugin(WAN2GPPlugin):
                                            info="Videos directly inside this folder on the WanGP server.")
                     output_dir = gr.Textbox(label="Output folder", placeholder=r"C:\Results" if os.name == "nt" else "/workspace/results",
                                             info="Each export type gets its own subfolder. Existing files are kept.")
+                    reuse = gr.Checkbox(label="Keep models loaded between videos", value=True,
+                                        info="Reuse weights until the batch ends. Disable for a fresh worker per clip.")
                 folder_mode.change(lambda enabled: (gr.update(visible=not enabled), gr.update(visible=enabled)),
                                    folder_mode, [source, folders], queue=False, api_name=False)
                 with gr.Row():
@@ -203,6 +301,8 @@ class H3DepthPlugin(WAN2GPPlugin):
                 size = gr.Slider(256, 2048, 1280, step=32, label="Processing long side · px")
                 window = gr.Slider(22, 362, 124, step=17, label="Window · frames",
                                    info="Reduce either slider to use less VRAM.")
+                profile = gr.Dropdown(list(PROFILES.items()), value=-1, label="Transformer memory profile",
+                                      info="Applies to this run only. The VAE uses separate memory management.")
                 upscale = gr.Checkbox(label="2× depth head")
                 with gr.Accordion("Motion and continuity", open=False):
                     context = gr.Radio([2, 7, 12, 17], value=12, label="Context · latents")
@@ -233,5 +333,5 @@ class H3DepthPlugin(WAN2GPPlugin):
         stop.click(self.cancel, queue=False, api_name=False)
         run.click(self.generate, [self.state, source, start, end, rate, size, window, context,
                   blend, seed, packing, sensitivity, upscale, choices, audio, invert, debug,
-                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir], [status, preview, files],
+                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, profile, reuse], [status, preview, files],
                   concurrency_limit=1, api_name=False)

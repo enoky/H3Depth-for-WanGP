@@ -206,8 +206,20 @@ def sample_window(pipe, frames, ctx, seed, soft=0, guide_prefix=None):
     return out.cpu(), moments
 
 
+def profile_options(memory):
+    """Map WanGP's fractional profiles to MMGP's integer profiles and modifiers."""
+    profile = memory["profile"]
+    options = dict(profile_no=int(profile), autoPreload=memory["dynamic"],
+                   minimumBudget=memory["preload"], smartPinning=0)
+    if profile == 3.5:
+        options["pinnedMemory"] = False
+    elif profile == 4.5:
+        options["asyncTransfers"] = False
+    return options
+
+
 @contextmanager
-def pipeline(h3, paths, caption_path):
+def pipeline(h3, paths, caption_path, memory):
     from models.minimax_h3.minimax_h3_main import _load_transformer, _load_video_vae
     from mmgp import offload, quant_router
     from safetensors import safe_open
@@ -230,12 +242,21 @@ def pipeline(h3, paths, caption_path):
 
     vae = DepthVAE(_load_video_vae(paths["vae"], qkv_splitting=False), head, torch.device("cuda"))
     model = _load_transformer(paths["unet"], torch.bfloat16)
-    manager = offload.profile({"transformer": model}, profile_no=5, quantizeTransformer=False,
+    manager = offload.profile({"transformer": model}, **profile_options(memory), quantizeTransformer=False,
                               loras=["transformer"], cudaGraphs=False)
 
     def preprocess(weights):
         adapters = {k: v for k, v in weights.items() if not k.startswith("h3_lcm.")}
         return model.preprocess_loras("minimax_h3_ref2va_pruned", adapters)
+
+    def park():
+        # Keep MMGP hooks, the loaded LoRA and merged VAE weights for the next clip.
+        manager.unload_all()
+        vae.model.cpu()
+        head.cpu()
+        if lcm is not None:
+            lcm.cpu()
+        torch.cuda.empty_cache()
 
     def release():
         nonlocal manager
@@ -255,6 +276,6 @@ def pipeline(h3, paths, caption_path):
             raise ValueError("WanGP could not apply the D10 LoRA to the Ref2VA Pruned checkpoint.")
         with attention_shared_state():
             yield dict(model=model, vae=vae, head=head, up2x=up, lcm=lcm, caption=caption,
-                       manager=manager, sample_window=sample_window, release=release)
+                       manager=manager, sample_window=sample_window, release=release, park=park)
     finally:
         release()
