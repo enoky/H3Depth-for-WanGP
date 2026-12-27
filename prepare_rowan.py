@@ -40,7 +40,16 @@ def prepare(src, dst):
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("vendor", "rowan3d", "cond_cache"):
         shutil.copytree(src / name, dst / name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("video_io.py", "head_2x.py", "depth_head.py"):
+    # Source frames and intermediate masters must reach the worker once each.
+    # Preserve explicit fps=24 filtering but disable implicit FFmpeg CFR sync.
+    io = read("video_io.py")
+    anchor = '        cmd += ["-an", "-sn", "-map", "0:v:0", "-f", "rawvideo"'
+    if io.count(anchor) != 1:
+        raise ValueError("Unrecognized D10 frame reader")
+    io = io.replace(anchor, '        cmd += ["-vsync", "0", "-enc_time_base", "1:1000000"]\n' + anchor)
+    io = io.replace("        err = self._stderr()\n", "        err = self._stderr()\n        self.proc.stderr.close()\n")
+    save("video_io.py", io + "\nFRAME_EXACT = True\n")
+    for name in ("head_2x.py", "depth_head.py"):
         shutil.copyfile(src / name, dst / name)
 
     save("rowan_inpaint.py", read("rowan_inpaint.py").replace("weights_only=False", "weights_only=True"))
@@ -62,6 +71,11 @@ def prepare(src, dst):
     export = splice(read("export3d.py"), "    import comfy.model_management", "def _blur(",
                     '    return torch.device("cuda" if torch.cuda.is_available() else "cpu")\n\n\n')
     export = splice(export, "    def emit(left, right):", "        pair = torch.cat", STEREO_EMIT)
+    export = export.replace('depth["frames"] / float(Fraction(depth["fps"]))',
+                            'depth.get("video_seconds", depth["frames"] / float(Fraction(depth["fps"])))')
+    # Explicitly disable FFmpeg automatic audio stream selection for silent masters.
+    export = export.replace('        cmd += ["-c:v", "copy", out]',
+                            '        else:\n            cmd += ["-map", "0:v:0", "-an"]\n        cmd += ["-c:v", "copy", out]')
     save("export3d.py", export)
 
     # Preserve motion packing, guide tiling, window handover, streaming and the 2x pass.
@@ -71,6 +85,7 @@ def prepare(src, dst):
                    "        return self.fsm._adaptive_decode(z)\n\n")
     video = splice(video, "    th = H if H * W", "    dev, dt =")
     video = splice(video, "def sample_window(", "def upscale_pass(")
+    video = video.replace("    n = written", "    n = written\n    src['decoded_frames'] = reader.done")
     video = video.replace("sample_window(pipe,", 'pipe["sample_window"](pipe,')
     video = video.replace("mm.intermediate_device()", '"cpu"').replace("mm.get_torch_device()", 'pipe_device()')
     video = video.replace("    mm.unload_all_models()\n    mm.soft_empty_cache()", "    torch.cuda.empty_cache()")

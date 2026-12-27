@@ -33,8 +33,8 @@ def discover(input_dir, output_dir, formats):
                      and not p.is_symlink() and p.is_file()), key=lambda p: (p.name.casefold(), p.name))
     if not videos:
         raise ValueError(f"No supported videos found directly in {src}")
-    for kind in formats:
-        folder = dest / EXPORTS[kind][1]
+    for directory in ["sync", *(EXPORTS[kind][1] for kind in formats)]:
+        folder = dest / directory
         if folder.is_symlink() or folder == src:
             raise ValueError(f"Choose another output folder to avoid writing through {folder}")
         folder.mkdir(parents=True, exist_ok=True)
@@ -46,6 +46,7 @@ def publish(work, dest, job):
     source = Path(job["source"])
     layout = "RLF" if job["cross"] else "LRF"
     parts = []
+    media = {}
     for kind in dict.fromkeys(job["formats"]):
         raw, directory, suffix, extensions = EXPORTS[kind]
         folder = dest / directory
@@ -56,7 +57,17 @@ def publish(work, dest, job):
             path = work / f"{raw.format(layout)}.{ext}"
             if not path.is_file() or not path.stat().st_size:
                 raise ValueError(f"Missing or empty export: {path.name}")
+            if ext != "json":
+                media[len(parts)] = kind
             parts.append((path, folder, f"_{suffix.format(layout)}.{ext}"))
+
+    report = work / "sync.json"
+    if report.exists():
+        folder = dest / "sync"
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_symlink():
+            raise ValueError(f"Refusing to publish through a symlink: {folder}")
+        parts.append((report, folder, "_sync.json"))
 
     for number in count(1):
         stem = source.stem if number == 1 else f"{source.stem}_{number}"
@@ -74,7 +85,12 @@ def publish(work, dest, job):
                 for (path, _, _), target in zip(parts, reserved):
                     if path.suffix == ".json":
                         data = json.loads(path.read_text())
-                        data.update(input=source.name, output=target.with_suffix(".mp4").name)
+                        if path == report:
+                            data["source"]["file"] = source.name
+                            for index, kind in media.items():
+                                data["outputs"][kind]["file"] = reserved[index].name
+                        else:
+                            data.update(input=source.name, output=target.with_suffix(".mp4").name)
                         path.write_text(json.dumps(data, indent=2))
                     path.replace(target)
                 complete = True

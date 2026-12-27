@@ -32,7 +32,7 @@ class ExportTest(unittest.TestCase):
             job = dict(formats=["ffv1", "compare", "preview", "png16", "stretch", "rgbd"],
                        cross=True, audio=True, invert=False, debug=False,
                        strength=5, convergence=0.5, size3d=0)
-            worker.export(h3, depth, job, root)
+            worker.finish(h3, depth, job, root)
             with zipfile.ZipFile(root / "png16.zip") as frames:
                 self.assertEqual(len(frames.namelist()), 6)
                 self.assertEqual(frames.read("000000.png")[24], 16)
@@ -44,13 +44,18 @@ class ExportTest(unittest.TestCase):
                     "ffprobe", "-v", "error", "-count_frames", "-show_streams",
                     "-of", "json", str(path)]))["streams"]
                 self.assertEqual(streams[0]["nb_read_frames"], "6", path)
-                self.assertEqual(streams[1]["codec_type"], "audio", path)
+                expected_audio = path.stem not in ("ffv1", "preview")
+                self.assertEqual(any(s["codec_type"] == "audio" for s in streams), expected_audio, path)
                 if path.suffix == ".mkv":
                     self.assertEqual(streams[0]["pix_fmt"], "gray16le")
                     self.assertEqual(streams[0]["codec_name"], "ffv1")
 
             paths = batch.publish(root, root / "outputs", dict(job, source=source))
-            self.assertEqual(len(paths), 8)
+            self.assertEqual(len(paths), 9)
+            report = json.loads((root / "outputs/sync/input_sync.json").read_text())
+            self.assertEqual(report["status"], "verified")
+            self.assertEqual(report["mode"], "resampled_24fps")
+            self.assertEqual(report["outputs"]["ffv1"]["file"], "input_depth.mkv")
             side = root / "outputs/stereo/input_stereo_RLF.json"
             self.assertEqual(json.loads(side.read_text())["output"], "input_stereo_RLF.mp4")
 

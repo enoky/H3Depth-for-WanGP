@@ -114,13 +114,30 @@ See the [D10 training data and dataset licenses](TRAINING_DATA.md) and [individu
 
 ## Processing and outputs
 
-Upload a video, set start and end in seconds or timecode, and choose 24 fps (training rate) or source rate. Auto motion packing uses more samples on rapid movement. Context and handover are limited internally to fit the window. The optional 2× head uses a second pass and benefits from high-resolution sources.
+Upload a video and set start and end in seconds or timecode. The default **Source · frame exact** mode keeps the source frames. **24 fps · resample** converts the video to the training rate and can duplicate or drop frames. Auto motion packing uses more samples on rapid movement. Context and handover are limited internally to fit the window. The optional 2× head uses a second pass and benefits from high-resolution sources.
 
 Stereo exports automatically crop the replicated side borders after warping or inpainting. Both eyes use the same centered crop for the entire clip, based on strength and convergence. The plugin trims the top and bottom proportionally and restores the requested output size. Higher strength or convergence farther from 0.5 tightens the framing. RGBD, comparison and depth files keep their original framing.
 
-The defaults produce a lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, parallel (default) or cross-eyed stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. Each single upload gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
+The defaults produce a silent, lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, parallel (default) or cross-eyed stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. Each single upload gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
 
 Override `H3_HOME`, `H3_MODELS` or `H3_OUTPUT` with absolute paths before both install and start. `H3_MODELS` controls the Rowan files only. WanGP settings such as `WANGP_DIR`, `WANGP_PORT`, `WANGP_REF` and `WANGP_STACK` remain available. Use the default output location unless an alternate path is permitted by your Gradio installation.
+
+### Frame timing and verification
+
+For shot-by-shot stereo work, keep **Source · frame exact** and leave **Audio for depth MKV and preview** off. AAC padding can lengthen each container and accumulate at cuts. Audio for comparisons, stereo and RGBD is controlled separately and defaults to on. Each shot stays separate.
+
+The reader disables implicit frame duplication and dropping. Source mode checks the decoded frames in the selected time range and restores variable presentation timing on video exports as needed, relative to the first selected frame. A PNG sequence has frame numbers only. In 24 fps mode the expected count comes from the resampled reader.
+
+After each clip, H3Depth decodes the source and finished videos to check frame counts and presentation timestamps. This adds processing time. Open `sync/<name>_sync.json` for source and export counts, reported frame rates, video and container durations, and maximum timestamp error. The source container duration covers the whole input file even when trimming. A count mismatch or a timestamp difference over 1 ms fails verification. H3Depth saves the failure report, withholds the unverified exports and continues the batch. Verification checks timing, not the visual content of the depth maps.
+
+Matroska stores timestamps to millisecond precision. Even silent clips can accumulate small duration rounding errors if your editor places clips by container duration. For constant-rate footage, align clips by frame count at the original rational frame rate. Use the source timing for variable-rate footage.
+
+**Upgrading from v1.2 or earlier** requires refreshing the D10 reader. After updating this checkout, rerun the local installer and choose **Yes**. On RunPod, stop WanGP and run these commands from the updated H3Depth-for-WanGP directory.
+
+```bash
+python3 prepare_rowan.py "${H3_HOME:-/workspace/H3Depth}"
+bash setup.sh start
+```
 
 ### Memory settings
 
@@ -147,6 +164,7 @@ For `concert.mov`, the selected exports use these paths relative to the output d
 | Stereo stretch fill | `stereo/concert_stereo_LRF.mp4` |
 | Stereo inpaint | `inpaint/concert_inpaint_LRF.mp4` |
 | Rowan3D RGBD | `rgbd/concert_rgbd.mp4` |
+| Sync report | `sync/concert_sync.json` |
 
 Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep matching JSON files beside their videos. If any selected filename already exists, all exports for that clip share a numbered stem such as `concert_2_depth.mkv` and `concert_2_compare.mp4`.
 
@@ -155,7 +173,7 @@ Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep ma
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows tests.test_linux tests.test_reuse
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows tests.test_linux tests.test_reuse tests.test_sync
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.

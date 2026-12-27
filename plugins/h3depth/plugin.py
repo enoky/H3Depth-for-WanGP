@@ -181,6 +181,12 @@ def execute(job, cancel, worker=None):
         if cancel.is_set():
             yield "Cancelled", None, None
             return
+        report = work / "sync.json"
+        if report.exists():
+            errors = json.loads(report.read_text())["errors"]
+            if errors:
+                saved, = batch.publish(work, root, dict(job, formats=[]))
+                raise gr.Error(f"Sync check failed. {errors[0]} Report: {saved}")
         if "destination" in job:
             batch.publish(work, root, job)
             yield f"Complete · {summary}", None, None
@@ -243,7 +249,7 @@ class H3DepthPlugin(WAN2GPPlugin):
     def generate(self, state, source, start, end, rate, size, window, context, blend,
                  seed, packing, sensitivity, upscale, choices, audio, invert, debug,
                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir,
-                 profile, reuse, request: gr.Request):
+                 profile, reuse, depth_audio, request: gr.Request):
         if not choices:
             raise gr.Error("Select at least one export.")
         if not folder_mode and (not source or not Path(source).is_file()):
@@ -259,7 +265,7 @@ class H3DepthPlugin(WAN2GPPlugin):
         job = dict(paths=cfg.model_paths(upscale, formats), start=start, end=end, rate=rate,
                    size=int(size), window=int(window), context=int(context), blend=int(blend),
                    seed=int(seed), packing=PACKING[packing], sensitivity=sensitivity,
-                   upscale=upscale, formats=formats, audio=audio, invert=invert, debug=debug,
+                   upscale=upscale, formats=formats, audio=audio, depth_audio=depth_audio, invert=invert, debug=debug,
                    cross=layout == "Cross-eyed", strength=strength, convergence=convergence,
                    size3d=int(size3d), memory=memory_settings(self, profile), startup=startup_options(),
                    reuse=folder_mode and reuse)
@@ -297,7 +303,8 @@ class H3DepthPlugin(WAN2GPPlugin):
                 with gr.Row():
                     start = gr.Textbox(value="0", label="Start · seconds or hh:mm:ss")
                     end = gr.Textbox(value="end", label="End")
-                    rate = gr.Radio(["24 fps", "Source"], value="24 fps", label="Frame rate")
+                    rate = gr.Radio([("Source · frame exact", "Source"), ("24 fps · resample", "24 fps")],
+                                    value="Source", label="Frame rate")
                 size = gr.Slider(256, 2048, 1280, step=32, label="Processing long side · px")
                 window = gr.Slider(22, 362, 124, step=17, label="Window · frames",
                                    info="Reduce either slider to use less VRAM.")
@@ -312,7 +319,9 @@ class H3DepthPlugin(WAN2GPPlugin):
                     sensitivity = gr.Slider(0.25, 4, 1, step=0.05, label="Auto sensitivity")
             with gr.Column():
                 choices = gr.CheckboxGroup(LABELS, value=LABELS[:2], label="Exports")
-                audio = gr.Checkbox(value=True, label="Include source audio")
+                audio = gr.Checkbox(value=True, label="Audio for comparison, stereo and RGBD")
+                depth_audio = gr.Checkbox(value=False, label="Audio for depth MKV and preview",
+                                           info="Leave off for editing. AAC padding can add time at every cut.")
                 invert = gr.Checkbox(label="Invert depth exports")
                 debug = gr.Checkbox(label="Show window and motion overlay in comparison")
                 with gr.Accordion("Stereo and RGBD", open=False):
@@ -333,5 +342,5 @@ class H3DepthPlugin(WAN2GPPlugin):
         stop.click(self.cancel, queue=False, api_name=False)
         run.click(self.generate, [self.state, source, start, end, rate, size, window, context,
                   blend, seed, packing, sensitivity, upscale, choices, audio, invert, debug,
-                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, profile, reuse], [status, preview, files],
+                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, profile, reuse, depth_audio], [status, preview, files],
                   concurrency_limit=1, api_name=False)

@@ -29,6 +29,10 @@ class PluginTests(TestCase):
         self.assertIn("H3Depth", self.app.tabs)
         layout, = [c for c in ui.blocks.values() if getattr(c, "label", None) == "Stereo layout"]
         self.assertEqual(layout.value, "Parallel")
+        fields = {getattr(c, "label", None): getattr(c, "value", None) for c in ui.blocks.values()}
+        self.assertEqual(fields["Frame rate"], "Source")
+        self.assertFalse(fields["Audio for depth MKV and preview"])
+        self.assertTrue(fields["Audio for comparison, stereo and RGBD"])
         self.assertTrue(any(getattr(c, "value", None) == "Generate depth" for c in ui.blocks.values()))
 
     def test_optional_weights(self):
@@ -64,7 +68,7 @@ class PluginTests(TestCase):
              mock.patch.object(plugin, "execute", return_value=[("Complete", None, None)]) as run:
             results = list(self.app.generate(state, None, "0", "end", "24 fps", 512, 124, 12, 5,
                                 42, "Auto", 1, False, plugin.LABELS[:2], True, False, False,
-                                "Parallel", 5, 0.5, 0, True, str(self.root), str(self.root / "output"), -1, True,
+                                "Parallel", 5, 0.5, 0, True, str(self.root), str(self.root / "output"), -1, True, False,
                                 SimpleNamespace(session_hash="a")))
         self.assertIn("2/2 completed", results[-1][0])
         self.assertEqual([Path(call.args[0]["source"]).name for call in run.call_args_list], ["a.mov", "b.mp4"])
@@ -78,7 +82,7 @@ class PluginTests(TestCase):
             with self.assertRaisesRegex(RuntimeError, "failed"):
                 list(self.app.generate(state, __file__, "0", "end", "24 fps", 512, 124, 12, 5,
                                        42, "Auto", 1, False, plugin.LABELS[:1], True, False, False,
-                                       "Parallel", 5, 0.5, 0, False, "", "", -1, False, SimpleNamespace(session_hash="a")))
+                                       "Parallel", 5, 0.5, 0, False, "", "", -1, False, False, SimpleNamespace(session_hash="a")))
         self.assertFalse(state["gen"].get("process_status"))
         self.assertFalse(self.app.jobs)
 

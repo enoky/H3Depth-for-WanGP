@@ -49,7 +49,7 @@ def depth(pipe, video, *args, **kwargs):
 def export(h3, depth, job, dest):
     (dest / "compare.mp4").write_text(Path(depth["path"]).read_text())
 
-worker.export = export
+worker.finish = export
 worker.validate = lambda job: None
 worker.load_video = lambda h3, job: Path(job["source"]).stem
 worker.native.pipeline = pipeline

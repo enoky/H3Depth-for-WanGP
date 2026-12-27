@@ -9,9 +9,9 @@ if __name__ == "__main__":
     root = Path(__file__).resolve()
     sys.path[:0] = [str(root.parent), str(root.parents[2])]
     import settings as cfg
-    import native
+    import native, frame_sync
 else:
-    from . import settings as cfg, native
+    from . import settings as cfg, native, frame_sync
 
 
 def backend(cpu=False):
@@ -38,22 +38,27 @@ def progress(i, n, info=None):
 
 
 def export(h3, depth, job, dest):
+    outputs = {}
     for kind in job["formats"]:
         status(f"Writing {kind}")
         base = str(dest / kind)
         if kind in ("stretch", "inpaint", "rgbd"):
-            h3.export3d.save_3d(
+            paths = h3.export3d.save_3d(
                 depth, kind, base, cross_eyed=job["cross"], strength=job["strength"],
                 convergence=job["convergence"], smooth=1.0, edge_x=2, edge_y=2,
                 dilate_out=1, dilate_in=0, long_side=job["size3d"],
                 inpaint_path=str(cfg.MODELS / cfg.WEIGHTS["inpaint"]) if kind == "inpaint" else None,
                 inpaint_size=1280, crf=16, use_audio=job["audio"], progress=progress)
         else:
-            h3.export3d.save_depth(depth, kind, base, job["invert"], job["audio"],
-                                   progress=progress, debug=job["debug"])
+            audio = job["audio"] if kind == "compare" else job.get("depth_audio", False)
+            paths = h3.export3d.save_depth(depth, kind, base, job["invert"], audio,
+                                           progress=progress, debug=job["debug"])
             if kind == "png16":
                 shutil.make_archive(base, "zip", base)
                 shutil.rmtree(base)
+                paths = [base + ".zip"]
+        outputs[kind] = Path(paths[0])
+    return outputs
 
 
 def validate(job):
@@ -74,6 +79,8 @@ def validate(job):
 
 
 def load_video(h3, job):
+    if not getattr(h3.video_io, "FRAME_EXACT", False):
+        raise RuntimeError("Update the D10 reader. Run prepare_rowan.py with your H3Depth folder.")
     return h3.H3LoadVideo().load("", job["start"], job["end"], job["rate"],
                                   path_override=job["source"])["result"][0]
 
@@ -95,15 +102,25 @@ def infer(h3, pipe, video, job, dest):
 
 def finish(h3, depth, job, dest):
     import torch
+    status("Counting source frames")
+    src = depth["source"]
+    source = frame_sync.probe(src["path"], src["start"], src["duration"])
+    if not src["resample"]:
+        depth["video_seconds"] = float(source[2])
     cached = getattr(h3.export3d, "_INPAINT_MODELS", {})
     with torch.inference_mode():
         for model in cached.values():
             model.to("cuda")
-        export(h3, depth, job, dest)
+        outputs = export(h3, depth, job, dest)
         for model in cached.values():
             model.cpu()
         Path(depth["path"]).unlink()
-    status(f'{depth["frames"]} frames at {depth["width"]} × {depth["height"]}')
+    status("Verifying exported frames and timestamps")
+    report = frame_sync.validate(depth, outputs, source, dest)
+    if report["errors"]:
+        status(report["errors"][0])
+        return
+    status(f'Verified {depth["frames"]} frames at {depth["width"]} × {depth["height"]}')
 
 
 def serve(h3, request, requests=None):
