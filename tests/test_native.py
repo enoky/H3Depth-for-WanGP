@@ -107,6 +107,17 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(result.shape, (1, 3, 28, 4, 4))
         self.assertFalse(decoder.transformer_blocks[35]._forward_pre_hooks)
 
+    def test_decoder_side_injection(self):
+        side = torch.arange(24, dtype=torch.float32).reshape(2, 3, 4)
+        for wrapped in (False, True):
+            with self.subTest(wrapped=wrapped):
+                hidden = torch.ones(2, 5, 4, dtype=torch.float16)
+                native._inject_side([hidden] if wrapped else hidden, side)
+                torch.testing.assert_close(hidden[:, :3], side.half() + 1)
+                torch.testing.assert_close(hidden[:, 3:], torch.ones_like(hidden[:, 3:]))
+        with self.assertRaisesRegex(RuntimeError, "decoder shape"):
+            native._inject_side(torch.ones(1, 5, 4), side)
+
     def test_depth_tile_size_and_blending(self):
         from models.minimax_h3.components.video_autoencoder import AutoencoderKLMiniMaxH3
         model = AutoencoderKLMiniMaxH3.__new__(AutoencoderKLMiniMaxH3)

@@ -56,6 +56,17 @@ def merge_decoder(decoder, head):
     merge(decoder, "proj_out", "proj_out.self")
 
 
+def _inject_side(hidden, side):
+    """Add D10 features to patch tokens, preserving register and CLS rows."""
+    # Older WanGP blocks receive [hidden]. Newer blocks receive the tensor directly.
+    if isinstance(hidden, (list, tuple)):
+        hidden, = hidden
+    if (hidden.ndim != 3 or hidden.shape[0] != side.shape[0]
+            or hidden.shape[1] < side.shape[1] or hidden.shape[2] != side.shape[2]):
+        raise RuntimeError(f"Unexpected WanGP decoder shape {tuple(hidden.shape)} for D10 {tuple(side.shape)}")
+    hidden[:, :side.shape[1]].add_(side.to(hidden))
+
+
 class DepthVAE:
     """Adapt the native VAE to the streaming decoder and 17-frame guide encoder."""
     def __init__(self, vae, head, device):
@@ -115,10 +126,8 @@ class DepthVAE:
         side = self.head.side_out.to(self.device)(z[:, 24:].flatten(2).transpose(1, 2).float())
         side = side - side.mean(dim=1, keepdim=True)
 
-        # WanGP passes a single-item list to each block. Leave register and CLS rows intact.
         def inject(module, args):
-            hidden = args[0][0]
-            hidden[:, :side.shape[1]].add_(side.to(hidden))
+            _inject_side(args[0], side)
 
         handle = decoder.transformer_blocks[self.head.K].register_forward_pre_hook(inject)
         try:
