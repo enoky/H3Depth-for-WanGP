@@ -20,6 +20,8 @@ from . import batch, settings as cfg, stereo
 
 ID = "H3Depth"
 VERSION = json.loads(Path(__file__).with_name("plugin_info.json").read_text(encoding="utf-8"))["version"]
+# UI-only updates keep verified outputs reusable. Bump when rendering changes.
+RENDER_VERSION = "1.5.0"
 LABELS = list(cfg.FORMATS)
 PACKING = {"Auto": 0, "Normal": 4, "Sharper": 2, "Sharpest": 1}
 PROFILES = {"Use WanGP video profile": -1, "0 · Auto": 0, "1 · High RAM / high VRAM": 1,
@@ -296,7 +298,7 @@ def batch_items(job, videos, destination, cancel, worker):
                 yield f"[{index}/{total}] Checking {video.name}\nLog: {worker.log}", None, None
                 if cancel.is_set():
                     break
-                key = batch.signature(job, video, VERSION, cancel)
+                key = batch.signature(job, video, RENDER_VERSION, cancel)
                 item["signature"] = key
                 matched = batch.completed(index_by_key, destination, job, key, cancel)
                 if cancel.is_set():
@@ -323,9 +325,20 @@ def batch_items(job, videos, destination, cancel, worker):
     return "\n".join([summary, *failed])
 
 
+# Shared order for Gradio inputs and restoration. Never retain the session state,
+# uploaded source, request object or host startup arguments in a batch snapshot.
+BATCH_FIELDS = (
+    "start end rate size window context blend seed packing sensitivity upscale choices audio invert debug "
+    "layout strength convergence size3d folder_mode input_dir output_dir profile reuse depth_audio "
+    "decoder fast_head width height auto_strength auto_convergence lo hi mode stability guard overlays "
+    "smooth edge grow shrink inpaint_size crf resume"
+).split()
+
+
 class BackgroundBatch:
     """Own the inference iterator independently of every Gradio subscriber."""
-    def __init__(self, owner, cancel):
+    def __init__(self, owner, cancel, settings):
+        self.settings = settings
         self.owner = owner
         self.cancel = cancel
         self.condition = threading.Condition()
@@ -356,17 +369,12 @@ class BackgroundBatch:
                 final += f"\nFailed to release the WanGP GPU lock: {exc}"
             self.update(final, done=True)
 
-    def watch(self):
-        previous = None
-        while True:
-            with self.condition:
-                self.condition.wait_for(lambda: self.done or self.message != previous)
-                current, done = self.message, self.done
-            if current != previous:
-                yield current, None, None
-                previous = current
-            if done:
-                return
+    def snapshot(self):
+        with self.condition:
+            message = self.message
+            if self.cancel.is_set() and not self.done:
+                message = "Stopping background batch…\n" + message
+            return message, gr.update(active=not self.done)
 
 
 class H3DepthPlugin(WAN2GPPlugin):
@@ -379,11 +387,35 @@ class H3DepthPlugin(WAN2GPPlugin):
             self.request_global(name)
         self.add_tab(tab_id=ID, label=ID, component_constructor=self.build)
 
-    def reconnect(self, request: gr.Request):
+    def owned_batch(self, request):
         run = self.background
-        if run is None or run.owner != getattr(request, "username", None):
+        if run and run.owner == getattr(request, "username", None):
+            return run
+        return None
+
+    def poll_batch(self, request: gr.Request):
+        run = self.owned_batch(request)
+        if run is None or self.jobs:
+            return gr.skip(), gr.update(active=False)
+        return run.snapshot()
+
+    def restore_batch(self, request: gr.Request):
+        run = self.owned_batch(request)
+        if run is None or run.done:
+            return [gr.skip() for _ in range(len(BATCH_FIELDS) + 4)]
+        return self.batch_view(run)
+
+    def reconnect(self, request: gr.Request):
+        run = self.owned_batch(request)
+        if run is None:
             raise gr.Error("No background batch for this account in this WanGP process.")
-        yield from run.watch()
+        if self.jobs:
+            raise gr.Error("Wait for the current single upload to finish.")
+        return self.batch_view(run)
+
+    @staticmethod
+    def batch_view(run):
+        return [*run.snapshot(), gr.update(visible=False), gr.update(visible=True), *run.settings]
 
     def cancel(self, request: gr.Request):
         with self.guard:
@@ -449,7 +481,9 @@ class H3DepthPlugin(WAN2GPPlugin):
                     self.release_model()
                 if folder_mode:
                     job["resume"] = resume
-                    run = BackgroundBatch(getattr(request, "username", None), cancel)
+                    values = locals()
+                    settings = tuple(values[name] for name in BATCH_FIELDS)
+                    run = BackgroundBatch(getattr(request, "username", None), cancel, settings)
                     thread = threading.Thread(target=run.run, args=(state, job, videos, destination),
                                               name="H3Depth batch", daemon=True)
                     thread.start()
@@ -461,12 +495,14 @@ class H3DepthPlugin(WAN2GPPlugin):
                 raise
 
         if folder_mode:
-            # Closing this stream only detaches the viewer. The thread releases the GPU.
-            yield from run.watch()
+            # Finish the submission promptly. Progress uses independent HTTP requests.
+            message, timer = run.snapshot()
+            yield message, None, None, timer
             return
         try:
             job["source"] = str(Path(source).resolve())
-            yield from execute(job, cancel)
+            for result in execute(job, cancel):
+                yield (*result, gr.update(active=False))
         finally:
             with self.guard:
                 self.jobs.pop(request.session_hash, None)
@@ -486,7 +522,7 @@ class H3DepthPlugin(WAN2GPPlugin):
                                             info="Each export type gets its own subfolder. Existing files are kept.")
                     resume = gr.Checkbox(value=True, label="Skip verified clips on resume",
                                          info="Checks source, settings and saved exports. Turn off to create new numbered copies.")
-                    gr.Markdown("Folder jobs continue after disconnect. Keep WanGP running and use **Reconnect to batch** after reopening the tab.")
+                    gr.Markdown("Folder jobs continue after disconnect. Refreshing restores the running batch. Use **Reconnect to batch** to reload its settings manually.")
                     reuse = gr.Checkbox(label="Keep models loaded between videos", value=True,
                                         info="Reuse weights until the batch ends. Disable for a fresh worker per clip.")
                 folder_mode.change(lambda enabled: (gr.update(visible=not enabled), gr.update(visible=enabled)),
@@ -563,11 +599,13 @@ class H3DepthPlugin(WAN2GPPlugin):
             swap_button.click(swap_eyes, [swap_source, crf], swapped, api_name=False)
         verify.click(check, [upscale, choices, decoder, auto_strength, auto_convergence], report, queue=False)
         stop.click(self.cancel, outputs=status, queue=False, api_name=False)
-        reconnect.click(self.reconnect, outputs=[status, preview, files],
-                        concurrency_limit=None, api_name=False)
-        run.click(self.generate, [self.state, source, start, end, rate, size, window, context,
-                  blend, seed, packing, sensitivity, upscale, choices, audio, invert, debug,
-                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, profile, reuse, depth_audio,
-                  decoder, fast_head, width, height, auto_strength, auto_convergence, lo, hi, mode,
-                  stability, guard, overlays, smooth, edge, grow, shrink, inpaint_size, crf, resume], [status, preview, files],
+        timer = gr.Timer(2, active=False)
+        controls = locals()
+        fields = [controls[name] for name in BATCH_FIELDS]
+        view = [status, timer, source, folders, *fields]
+        options = dict(queue=False, show_progress="hidden", api_name=False)
+        gr.context.get_blocks_context().root_block.load(self.restore_batch, outputs=view, **options)
+        reconnect.click(self.reconnect, outputs=view, **options)
+        timer.tick(self.poll_batch, outputs=[status, timer], **options)
+        run.click(self.generate, [self.state, source, *fields], [status, preview, files, timer],
                   concurrency_limit=None, api_name=False)

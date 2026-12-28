@@ -59,15 +59,27 @@ class BackgroundTests(unittest.TestCase):
                                  -1, False, False, SimpleNamespace(session_hash="original", username="owner"),
                                  resume=resume)
 
+    def wait_finished(self):
+        run = self.app.background
+        with run.condition:
+            self.assertTrue(run.condition.wait_for(lambda: run.done, timeout=10))
+        message, timer = self.app.poll_batch(self.viewer)
+        self.assertFalse(timer["active"])
+        return message
+
+    def finish(self, **kwargs):
+        self.assertEqual(len(list(self.launch(**kwargs))), 1)
+        return self.wait_finished()
+
     def detach(self):
-        stream = self.launch()
-        for message, _, _ in stream:
-            if "Decoding" in message:
-                break
-        self.assertIn("Decoding", message)
-        stream.close()
+        # Submission ends immediately even though the subprocess is blocked.
+        first, = list(self.launch())
+        self.assertTrue(first[3]["active"])
+        run = self.app.background
+        with run.condition:
+            self.assertTrue(run.condition.wait_for(lambda: "Decoding" in run.message, timeout=10))
         self.assertTrue(self.state["gen"]["process_status"])
-        self.assertFalse(self.app.background.cancel.is_set())
+        self.assertFalse(run.cancel.is_set())
 
     def test_disconnect_reconnect_and_resume(self):
         self.detach()
@@ -75,33 +87,45 @@ class BackgroundTests(unittest.TestCase):
             next(self.launch())
         other = SimpleNamespace(session_hash="other", username="other")
         with self.assertRaises(gr.Error):
-            next(self.app.reconnect(other))
+            self.app.reconnect(other)
+        self.assertTrue(all(v == gr.skip() for v in self.app.restore_batch(other)))
         self.app.cancel(other)
         self.assertFalse(self.app.background.cancel.is_set())
-        viewer = self.app.reconnect(self.viewer)
-        self.assertIn("Decoding", next(viewer)[0])
-        viewer.close()
+        view = self.app.restore_batch(self.viewer)
+        self.assertEqual(view, self.app.reconnect(self.viewer))
+        self.assertIn("Decoding", view[0])
+        self.assertTrue(view[1]["active"])
+        self.assertFalse(view[2]["visible"])
+        self.assertTrue(view[3]["visible"])
+        fields = dict(zip(plugin.BATCH_FIELDS, view[4:], strict=True))
+        self.assertTrue(fields["folder_mode"])
+        self.assertEqual(fields["input_dir"], str(self.src))
+        self.assertEqual(fields["output_dir"], str(self.dest))
+        self.assertEqual(fields["choices"], [plugin.LABELS[1]])
+        self.assertEqual(fields["size"], 512)
+        self.assertFalse(fields["reuse"])
+        self.assertEqual(len(self.app.poll_batch(self.viewer)), 2)
         (self.src / "continue").touch()
         run = self.app.background
         with run.condition:
             self.assertTrue(run.condition.wait_for(lambda: run.done, timeout=10))
         self.assertFalse(self.state["gen"].get("process_status"))
-        self.assertIn("2/2 completed", next(self.app.reconnect(self.viewer))[0])
+        self.assertIn("2/2 completed", self.app.reconnect(self.viewer)[0])
         self.assertEqual((self.src / "started").read_text().splitlines(), ["first.mp4", "second.mp4"])
-        self.assertIn("2 reused", list(self.launch())[-1][0])
+        self.assertIn("2 reused", self.finish())
         self.assertEqual(len((self.src / "started").read_text().splitlines()), 2)
         (self.dest / "compare/second_compare.mp4").write_bytes(b"oops")
-        self.assertIn("1 reused", list(self.launch())[-1][0])
+        self.assertIn("1 reused", self.finish())
         self.assertEqual((self.dest / "compare/second_2_compare.mp4").read_bytes(), b"clip")
         (self.src / "first.mp4").write_bytes(b"edit")
-        self.assertIn("1 reused", list(self.launch())[-1][0])
-        self.assertIn("0 reused", list(self.launch(size=640))[-1][0])
-        self.assertIn("0 reused", list(self.launch(resume=False))[-1][0])
+        self.assertIn("1 reused", self.finish())
+        self.assertIn("0 reused", self.finish(size=640))
+        self.assertIn("0 reused", self.finish(resume=False))
 
     def test_cancel_from_new_session(self):
         self.detach()
         self.app.cancel(self.viewer)
-        result = list(self.app.reconnect(self.viewer))[-1][0]
+        result = self.wait_finished()
         self.assertIn("Cancelled · 0/2", result)
         self.assertFalse(self.state["gen"].get("process_status"))
         self.assertFalse(list(self.dest.glob(".h3depth-*")))
@@ -111,5 +135,5 @@ class BackgroundTests(unittest.TestCase):
 
     def test_fatal_failure_releases_gpu(self):
         with patch.object(plugin, "execute_batch", side_effect=RuntimeError("fatal error")):
-            self.assertIn("fatal error", list(self.launch())[-1][0])
+            self.assertIn("fatal error", self.finish())
         self.assertFalse(self.state["gen"].get("process_status"))

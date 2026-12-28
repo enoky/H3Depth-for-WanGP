@@ -1,6 +1,6 @@
 {
   "name": "H3Depth",
   "author": "enoky",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "MiniMax H3 depth, stereo and Rowan3D RGBD exports for single videos and folders."
 }

@@ -1,4 +1,5 @@
 """Run with WanGP on PYTHONPATH and its Python dependencies installed."""
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -38,6 +39,48 @@ class PluginTests(TestCase):
         self.assertFalse(fields["Audio for depth MKV and preview"])
         self.assertTrue(fields["Audio for comparison, stereo and RGBD"])
         self.assertTrue(any(getattr(c, "value", None) == "Generate depth" for c in ui.blocks.values()))
+
+    def test_refresh_through_gradio(self):
+        with gr.Blocks() as ui:
+            self.app.state = gr.State({})
+            self.app.build()
+        handlers = {fn.fn: fn for fn in ui.fns.values() if fn.fn}
+        launch = handlers[self.app.generate]
+        restore = handlers[self.app.restore_batch]
+        poll = handlers[self.app.poll_batch]
+        self.assertFalse(restore.queue)
+        self.assertFalse(poll.queue)
+        self.assertEqual(restore.outputs[4:], launch.inputs[2:])
+        values = [field.value for field in launch.inputs[2:]]
+        custom = dict(size=960, input_dir="/videos", output_dir="/results",
+                      folder_mode=True, auto_strength=True, profile=1,
+                      choices=[plugin.LABELS[0], plugin.LABELS[5]])
+        for name, value in custom.items():
+            values[plugin.BATCH_FIELDS.index(name)] = value
+        run = self.app.background = plugin.BackgroundBatch("owner", threading.Event(), values)
+
+        async def refresh():
+            req = gr.Request(username="owner", session_hash="new-browser")
+            async def call(handler):
+                result = await ui.process_api(handler, [], request=req, session_hash=req.session_hash)
+                self.assertFalse(result["is_generating"])
+                return result["data"]
+
+            run.update("Clip 1")
+            view = await call(restore)
+            self.assertEqual(view[0], "Clip 1")
+            self.assertTrue(view[1]["active"])
+            for name, value in custom.items():
+                self.assertEqual(view[4 + plugin.BATCH_FIELDS.index(name)], value)
+            run.update("Clip 2")
+            self.assertEqual((await call(poll))[0], "Clip 2")
+            run.update("Finished", done=True)
+            status, timer = await call(poll)
+            self.assertEqual(status, "Finished")
+            self.assertFalse(timer["active"])
+            self.assertTrue(all(v == gr.skip() for v in await call(restore)))
+
+        asyncio.run(asyncio.wait_for(refresh(), timeout=5))
 
     def test_optional_weights(self):
         self.assertNotIn("Rowan", plugin.check(False, plugin.LABELS[:2]))
@@ -85,7 +128,11 @@ class PluginTests(TestCase):
                                 42, "Auto", 1, False, plugin.LABELS[:2], True, False, False,
                                 "Parallel", 5, 0.5, 0, True, str(self.root), str(self.root / "output"), -1, True, False,
                                 SimpleNamespace(session_hash="a")))
-        self.assertIn("2/2 completed", results[-1][0])
+            self.assertEqual(len(results), 1)
+            batch = self.app.background
+            with batch.condition:
+                self.assertTrue(batch.condition.wait_for(lambda: batch.done, timeout=10))
+        self.assertIn("2/2 completed", batch.message)
         self.assertEqual([Path(call.args[0]["source"]).name for call in run.call_args_list], ["a.mov", "b.mp4"])
         self.assertFalse(state["gen"].get("process_status"))
         self.assertFalse(self.app.jobs)
