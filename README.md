@@ -194,6 +194,18 @@ For `concert.mov`, the selected exports use these paths relative to the output d
 
 Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep matching JSON files beside their videos. If any selected filename already exists, all exports for that clip share a numbered stem such as `concert_2_depth.mkv` and `concert_2_compare.mp4`.
 
+### Diagnostic logs
+
+Starting with v1.4.2, each inference run writes a timestamped file under `logs` in the output folder. A batch shares one file across all clips, including worker restarts. Single uploads use `WanGP/outputs/H3Depth/logs` by default. **Job status** and the WanGP terminal show the path. The terminal also shows progress and failure summaries.
+
+The log keeps clip names, selected settings, runtime and GPU details when available, worker output, tracebacks and the final status. It stays on disk after completion, cancellation or a worker crash. Check for private filenames and paths before sharing. You can delete old logs once the run finishes. Errors before a run starts, such as an invalid input folder, may only appear in the interface.
+
+To follow the newest log in a Jupyter terminal, replace the folder below with the batch output folder. Press Ctrl+C to stop following the log.
+
+```bash
+cd /workspace/results/logs && tail -n 100 -f "$(ls -t h3depth-*.log | head -1)"
+```
+
 ## Verification
 
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.

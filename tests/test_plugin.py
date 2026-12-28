@@ -54,15 +54,25 @@ class PluginTests(TestCase):
             cancel.set()
             self.assertEqual(list(plugin.execute({}, cancel))[-1][0], "Cancelled")
             self.assertFalse(list(plugin.cfg.OUTPUT.iterdir()))
-            script.write_text("raise ValueError('bad video')")
-            with self.assertRaisesRegex(gr.Error, "bad video"):
+            script.write_text("print('first line' + 'x'*5000); raise ValueError('bad video')")
+            job["startup"] = ["--password", "private-value"]
+            with self.assertRaisesRegex(gr.Error, "bad video") as error, mock.patch("builtins.print") as console:
                 list(plugin.execute(job, threading.Event()))
-            self.assertFalse(list(plugin.cfg.OUTPUT.iterdir()))
+            log, = (plugin.cfg.OUTPUT / "logs").glob("*.log")
+            self.assertIn(str(log), str(error.exception))
+            self.assertIn(str(log), str(console.call_args_list))
+            text = log.read_text(encoding="utf-8")
+            for value in ("first line", "movie.mov", "Traceback", "ValueError: bad video"):
+                self.assertIn(value, text)
+            self.assertNotIn("private-value", text)
+            self.assertFalse(list(plugin.cfg.OUTPUT.glob(".h3depth-*")))
             script.write_text("import sys, pathlib\n"
                               "pathlib.Path(sys.argv[1]).with_name('compare.mp4').write_bytes(b'video')")
             _, preview, files = list(plugin.execute(job, threading.Event()))[-1]
             self.assertEqual([preview], files)
             self.assertTrue(Path(preview).is_file())
+            self.assertEqual(len(list(log.parent.glob("*.log"))), 2)
+            self.assertEqual(log.read_text(encoding="utf-8"), text)
 
     def test_folder_mode_without_upload(self):
         state = {}

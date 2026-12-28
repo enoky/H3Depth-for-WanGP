@@ -33,7 +33,7 @@ def discover(input_dir, output_dir, formats):
                      and not p.is_symlink() and p.is_file()), key=lambda p: (p.name.casefold(), p.name))
     if not videos:
         raise ValueError(f"No supported videos found directly in {src}")
-    for directory in ["sync", *(EXPORTS[kind][1] for kind in formats)]:
+    for directory in ["logs", "sync", *(EXPORTS[kind][1] for kind in formats)]:
         folder = dest / directory
         if folder.is_symlink() or folder == src:
             raise ValueError(f"Choose another output folder to avoid writing through {folder}")

@@ -106,6 +106,8 @@ def validate(job):
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError("A CUDA GPU is required for H3Depth.")
+    gpu = torch.cuda.get_device_properties(torch.cuda.current_device())
+    status(f"Torch {torch.__version__} · CUDA {torch.version.cuda} · {gpu.name} · {gpu.total_memory / 2**30:.1f} GiB")
     # Validate the headers before the 21 GB model starts loading.
     from safetensors import safe_open
     for key, path in job["paths"].items():

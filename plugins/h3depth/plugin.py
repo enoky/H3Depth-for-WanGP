@@ -1,5 +1,6 @@
 """WanGP tab for single-video and folder-based H3Depth jobs."""
 from contextlib import closing, nullcontext
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 from uuid import uuid4
 
 import gradio as gr
@@ -17,6 +19,7 @@ from shared.utils.process_locks import try_acquire_GPU_ressources, release_GPU_r
 from . import batch, settings as cfg, stereo
 
 ID = "H3Depth"
+VERSION = json.loads(Path(__file__).with_name("plugin_info.json").read_text(encoding="utf-8"))["version"]
 LABELS = list(cfg.FORMATS)
 PACKING = {"Auto": 0, "Normal": 4, "Sharper": 2, "Sharpest": 1}
 PROFILES = {"Use WanGP video profile": -1, "0 · Auto": 0, "1 · High RAM / high VRAM": 1,
@@ -107,17 +110,40 @@ def stop_worker(proc):
     proc.wait()
 
 
+def console(message):
+    # A disconnected terminal or a legacy Windows encoding must not stop a batch.
+    try:
+        print(f"[H3Depth] {message}", flush=True)
+    except (OSError, UnicodeError, ValueError):
+        pass
+
+
 class Worker:
     """One subprocess per batch or clip. Only send another request after publication."""
     def __init__(self, root, reuse):
-        self.folder = tempfile.TemporaryDirectory(dir=root, prefix=".h3depth-worker-")
-        self.log = Path(self.folder.name) / "worker.log"
+        folder = root / "logs"
+        if folder.is_symlink():
+            raise gr.Error(f"Cannot write H3Depth logs through a symbolic link: {folder}")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        self.log = folder / f"h3depth-{stamp}-{uuid4().hex[:8]}.log"
+        # Share the same file position with the child, including on Windows.
+        self.stream = self.log.open("xb", buffering=0)
+        console(f"Log: {self.log}")
+        self.note(f"H3Depth {VERSION} · Python {sys.version.split()[0]} · {sys.platform}")
         self.reuse = reuse
         self.proc = None
 
+    def note(self, message):
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        console(message)
+        self.stream.write(f"[{stamp}] {message}\n".encode("utf-8", errors="replace"))
+
     def close(self):
-        self.stop()
-        self.folder.cleanup()
+        try:
+            self.stop()
+        finally:
+            self.stream.close()
 
     def stop(self, abort=False):
         proc, self.proc = self.proc, None
@@ -139,18 +165,17 @@ class Worker:
     def process(self, request, cancel):
         if self.proc and self.proc.poll() is not None:
             self.stop()
-        offset = self.log.stat().st_size if self.proc else 0
+        offset = self.log.stat().st_size
         done = request.with_suffix(".done")
         try:
             if self.proc is None:
-                args = [str(cfg.PYTHON), "-I", "-X", "utf8", "-u",
+                args = [str(cfg.PYTHON), "-I", "-X", "utf8", "-X", "faulthandler", "-u",
                         str(Path(__file__).with_name("worker.py")), str(request)]
                 if self.reuse:
                     args.append("--batch")
-                with self.log.open("wb") as out:
-                    self.proc = subprocess.Popen(
-                        args, stdin=subprocess.PIPE if self.reuse else subprocess.DEVNULL,
-                        start_new_session=os.name != "nt", stdout=out, stderr=subprocess.STDOUT)
+                self.proc = subprocess.Popen(
+                    args, stdin=subprocess.PIPE if self.reuse else subprocess.DEVNULL,
+                    start_new_session=os.name != "nt", stdout=self.stream, stderr=subprocess.STDOUT)
             else:
                 self.proc.stdin.write((json.dumps(str(request)) + "\n").encode("ascii"))
                 self.proc.stdin.flush()
@@ -165,13 +190,15 @@ class Worker:
                     if line.startswith("H3> "):
                         if line != last:
                             last = line
+                            console(line[4:])
                             yield line[4:], None, None
                         break
             detail = tail(self.log, offset)
             if self.proc.returncode or (self.reuse and not done.exists()):
-                print(detail, flush=True)
                 hint = " Lower the long side or window size." if "out of memory" in detail.lower() else ""
                 raise gr.Error(f"H3Depth exited with code {self.proc.returncode}.{hint}\n{detail[-800:]}")
+            if not self.reuse:
+                self.stop()
             return next((s[4:] for s in reversed(detail.splitlines()) if s.startswith("H3> ")), "")
         except BaseException:
             self.stop(abort=True)
@@ -181,6 +208,33 @@ class Worker:
 def execute(job, cancel, worker=None):
     root = Path(job["destination"]) if "destination" in job else cfg.OUTPUT
     root.mkdir(parents=True, exist_ok=True)
+    if cancel.is_set():
+        yield "Cancelled", None, None
+        return
+    with (nullcontext(worker) if worker else closing(Worker(root, False))) as active:
+        # Do not dump environment variables, command lines or auth settings.
+        keys = ("formats", "rate", "size", "dimensions", "window", "context", "upscale",
+                "auto_strength", "auto_convergence", "reuse", "memory")
+        settings = {k: job[k] for k in keys if k in job}
+        name = json.dumps(Path(job["source"]).name, ensure_ascii=False)
+        active.note(f"Starting {name} {json.dumps(settings)}")
+        try:
+            for message, preview, files in run_clip(job, root, cancel, active):
+                if message == "Cancelled" or message.startswith("Complete"):
+                    active.note(message)
+                yield f"{message}\nLog: {active.log}", preview, files
+        except GeneratorExit:
+            active.note("Job stream closed")
+            raise
+        except Exception as exc:
+            detail = getattr(exc, "message", str(exc))
+            active.note("Failed\n" + (detail if isinstance(exc, gr.Error) else traceback.format_exc()))
+            if worker is not None:
+                raise
+            raise gr.Error(f"{detail}\nLog: {active.log}") from exc
+
+
+def run_clip(job, root, cancel, active):
     with tempfile.TemporaryDirectory(dir=root, prefix=".h3depth-") as folder:
         work = Path(folder)
         request = work / "request.json"
@@ -190,8 +244,7 @@ def execute(job, cancel, worker=None):
         if cancel.is_set():
             yield "Cancelled", None, None
             return
-        with (nullcontext(worker) if worker else closing(Worker(root, False))) as active:
-            summary = yield from active.process(request, cancel)
+        summary = yield from active.process(request, cancel)
         if cancel.is_set():
             yield "Cancelled", None, None
             return
@@ -218,9 +271,11 @@ def execute(job, cancel, worker=None):
 
 def execute_batch(job, videos, destination, cancel):
     destination.mkdir(parents=True, exist_ok=True)
-    with (closing(Worker(destination, True)) if job.get("reuse") else nullcontext()) as worker:
+    with closing(Worker(destination, bool(job.get("reuse")))) as worker:
+        worker.note(f"Batch of {len(videos)} clips")
         summary = yield from batch_items(job, videos, destination, cancel, worker)
-    yield summary, None, None
+        worker.note(summary)
+    yield f"{summary}\nLog: {worker.log}", None, None
 
 
 def batch_items(job, videos, destination, cancel, worker):
@@ -233,15 +288,15 @@ def batch_items(job, videos, destination, cancel, worker):
         item = dict(job, source=str(video), destination=str(destination))
         try:
             for message, _, _ in execute(item, cancel, worker):
-                yield f"[{index}/{total}] {video.name} · {message} · {len(failed)} failed", None, None
-            if message == "Cancelled":
+                yield f"[{index}/{total}] {video.name} · {len(failed)} failed · {message}", None, None
+            if message.splitlines()[0] == "Cancelled":
                 break
             completed += 1
         except (gr.Error, OSError, ValueError) as exc:
             detail = str(getattr(exc, "message", exc)).strip() or type(exc).__name__
             reason = detail.splitlines()[-1]
             failed.append(f"{video.name} — {reason}")
-            yield f"[{index}/{total}] Failed · {failed[-1]}", None, None
+            yield f"[{index}/{total}] Failed · {failed[-1]}\nLog: {worker.log}", None, None
     status = "Cancelled" if cancel.is_set() else "Batch finished"
     summary = f"{status} · {completed}/{total} completed · {len(failed)} failed\nSaved to {destination}"
     return "\n".join([summary, *failed])
@@ -393,7 +448,7 @@ class H3DepthPlugin(WAN2GPPlugin):
                 with gr.Row():
                     run = gr.Button("Generate depth", variant="primary")
                     stop = gr.Button("Cancel")
-        status = gr.Textbox(label="Job status", interactive=False)
+        status = gr.Textbox(label="Job status", interactive=False, info="Each run saves a diagnostic log in the output folder under logs.")
         preview = gr.Video(label="Comparison or depth preview", interactive=False)
         files = gr.File(label="Downloads", file_count="multiple", interactive=False)
         with gr.Accordion("Swap eyes in a finished side-by-side video", open=False):
