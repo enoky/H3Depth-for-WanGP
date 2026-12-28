@@ -79,6 +79,7 @@ class PluginTests(TestCase):
         for name in ("a.mov", "b.mp4"):
             (self.root / name).touch()
         with mock.patch.object(plugin.cfg, "missing", return_value=[]), \
+             mock.patch.object(plugin.cfg, "model_paths", return_value={}), \
              mock.patch.object(plugin, "execute", return_value=[("Complete", None, None)]) as run:
             results = list(self.app.generate(state, None, "0", "end", "24 fps", 512, 124, 12, 5,
                                 42, "Auto", 1, False, plugin.LABELS[:2], True, False, False,

@@ -273,20 +273,40 @@ def execute_batch(job, videos, destination, cancel):
     destination.mkdir(parents=True, exist_ok=True)
     with closing(Worker(destination, bool(job.get("reuse")))) as worker:
         worker.note(f"Batch of {len(videos)} clips")
-        summary = yield from batch_items(job, videos, destination, cancel, worker)
+        try:
+            summary = yield from batch_items(job, videos, destination, cancel, worker)
+        except Exception:
+            worker.note("Batch stopped\n" + traceback.format_exc())
+            raise
         worker.note(summary)
     yield f"{summary}\nLog: {worker.log}", None, None
 
 
 def batch_items(job, videos, destination, cancel, worker):
     failed = []
-    completed = 0
+    completed = skipped = 0
+    index_by_key = batch.verified_reports(destination) if job.get("resume") else {}
     total = len(videos)
     for index, video in enumerate(videos, 1):
         if cancel.is_set():
             break
         item = dict(job, source=str(video), destination=str(destination))
         try:
+            if job.get("resume") is not None:
+                yield f"[{index}/{total}] Checking {video.name}\nLog: {worker.log}", None, None
+                if cancel.is_set():
+                    break
+                key = batch.signature(job, video, VERSION, cancel)
+                item["signature"] = key
+                matched = batch.completed(index_by_key, destination, job, key, cancel)
+                if cancel.is_set():
+                    break
+                if matched:
+                    skipped += 1
+                    message = f"[{index}/{total}] Skipped verified {video.name} · {matched.name}"
+                    worker.note(message)
+                    yield f"{message}\nLog: {worker.log}", None, None
+                    continue
             for message, _, _ in execute(item, cancel, worker):
                 yield f"[{index}/{total}] {video.name} · {len(failed)} failed · {message}", None, None
             if message.splitlines()[0] == "Cancelled":
@@ -296,24 +316,86 @@ def batch_items(job, videos, destination, cancel, worker):
             detail = str(getattr(exc, "message", exc)).strip() or type(exc).__name__
             reason = detail.splitlines()[-1]
             failed.append(f"{video.name} — {reason}")
+            worker.note(f"Clip failed: {failed[-1]}")
             yield f"[{index}/{total}] Failed · {failed[-1]}\nLog: {worker.log}", None, None
     status = "Cancelled" if cancel.is_set() else "Batch finished"
-    summary = f"{status} · {completed}/{total} completed · {len(failed)} failed\nSaved to {destination}"
+    summary = f"{status} · {completed + skipped}/{total} completed · {skipped} reused · {len(failed)} failed\nSaved to {destination}"
     return "\n".join([summary, *failed])
+
+
+class BackgroundBatch:
+    """Own the inference iterator independently of every Gradio subscriber."""
+    def __init__(self, owner, cancel):
+        self.owner = owner
+        self.cancel = cancel
+        self.condition = threading.Condition()
+        self.message = "Starting background batch"
+        self.done = False
+
+    def update(self, message, done=False):
+        with self.condition:
+            self.message = message
+            self.done = done
+            self.condition.notify_all()
+
+    def run(self, state, job, videos, destination):
+        final = "Batch stopped"
+        try:
+            for message, _, _ in execute_batch(job, videos, destination, self.cancel):
+                final = message
+                if not message.startswith(("Batch finished", "Cancelled ·")):
+                    self.update(message)
+        except Exception as exc:
+            console(traceback.format_exc())
+            final = f"Batch stopped · {exc}\nLogs: {destination / 'logs'}"
+        finally:
+            try:
+                release_GPU_ressources(state, ID)
+            except Exception as exc:
+                console(traceback.format_exc())
+                final += f"\nFailed to release the WanGP GPU lock: {exc}"
+            self.update(final, done=True)
+
+    def watch(self):
+        previous = None
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.done or self.message != previous)
+                current, done = self.message, self.done
+            if current != previous:
+                yield current, None, None
+                previous = current
+            if done:
+                return
 
 
 class H3DepthPlugin(WAN2GPPlugin):
     def setup_ui(self):
         self.jobs = {}
+        self.background = None
+        self.guard = threading.Lock()
         self.request_component("state")
         for name in ("release_model", "get_default_profile", "server_config", "preload_budget", "dynamic_preload"):
             self.request_global(name)
         self.add_tab(tab_id=ID, label=ID, component_constructor=self.build)
 
+    def reconnect(self, request: gr.Request):
+        run = self.background
+        if run is None or run.owner != getattr(request, "username", None):
+            raise gr.Error("No background batch for this account in this WanGP process.")
+        yield from run.watch()
+
     def cancel(self, request: gr.Request):
-        event = self.jobs.get(request.session_hash)
-        if event:
-            event.set()
+        with self.guard:
+            event = self.jobs.get(request.session_hash)
+            run = self.background
+            if run and not run.done and run.owner == getattr(request, "username", None):
+                run.cancel.set()
+                return "Stopping background batch…"
+            if event:
+                event.set()
+                return "Cancelling…"
+        return gr.skip()
 
     def generate(self, state, source, start, end, rate, size, window, context, blend,
                  seed, packing, sensitivity, upscale, choices, audio, invert, debug,
@@ -321,7 +403,7 @@ class H3DepthPlugin(WAN2GPPlugin):
                  profile, reuse, depth_audio, request: gr.Request, decoder="Auto", fast_head=True,
                  width=0, height=0, auto_strength=False, auto_convergence=False, lo=1, hi=8,
                  mode="follow", stability="medium", guard=False, overlays=None, smooth=1,
-                 edge=2, grow=1, shrink=0, inpaint_size=1280, crf=16):
+                 edge=2, grow=1, shrink=0, inpaint_size=1280, crf=16, resume=True):
         if not choices:
             raise gr.Error("Select at least one export.")
         if not folder_mode and (not source or not Path(source).is_file()):
@@ -356,20 +438,39 @@ class H3DepthPlugin(WAN2GPPlugin):
                    shrink=int(shrink), inpaint_size=int(inpaint_size), crf=int(crf),
                    reuse=folder_mode and reuse)
         job["memory"]["fast_head"] = fast_head
-        if not try_acquire_GPU_ressources(state, ID, ID):
-            raise gr.Error("WanGP is using the GPU. Try again after the current job finishes.")
+        cancel = threading.Event()
+        with self.guard:
+            if self.jobs or (self.background and not self.background.done):
+                raise gr.Error("H3Depth is busy. Use Reconnect to batch to follow an active folder run.")
+            if not try_acquire_GPU_ressources(state, ID, ID):
+                raise gr.Error("WanGP is using the GPU. Try again after the current job finishes.")
+            try:
+                if getattr(self, "release_model", None):
+                    self.release_model()
+                if folder_mode:
+                    job["resume"] = resume
+                    run = BackgroundBatch(getattr(request, "username", None), cancel)
+                    thread = threading.Thread(target=run.run, args=(state, job, videos, destination),
+                                              name="H3Depth batch", daemon=True)
+                    thread.start()
+                    self.background = run
+                else:
+                    self.jobs[request.session_hash] = cancel
+            except BaseException:
+                release_GPU_ressources(state, ID)
+                raise
+
+        if folder_mode:
+            # Closing this stream only detaches the viewer. The thread releases the GPU.
+            yield from run.watch()
+            return
         try:
-            cancel = self.jobs[request.session_hash] = threading.Event()
-            if getattr(self, "release_model", None):
-                self.release_model()
-            if folder_mode:
-                yield from execute_batch(job, videos, destination, cancel)
-            else:
-                job["source"] = str(Path(source).resolve())
-                yield from execute(job, cancel)
+            job["source"] = str(Path(source).resolve())
+            yield from execute(job, cancel)
         finally:
-            self.jobs.pop(request.session_hash, None)
-            release_GPU_ressources(state, ID)
+            with self.guard:
+                self.jobs.pop(request.session_hash, None)
+                release_GPU_ressources(state, ID)
 
     def build(self):
         gr.Markdown("## MiniMax H3 · Video depth\nNear is bright and far is dark. "
@@ -383,6 +484,9 @@ class H3DepthPlugin(WAN2GPPlugin):
                                            info="Videos directly inside this folder on the WanGP server.")
                     output_dir = gr.Textbox(label="Output folder", placeholder=r"C:\Results" if os.name == "nt" else "/workspace/results",
                                             info="Each export type gets its own subfolder. Existing files are kept.")
+                    resume = gr.Checkbox(value=True, label="Skip verified clips on resume",
+                                         info="Checks source, settings and saved exports. Turn off to create new numbered copies.")
+                    gr.Markdown("Folder jobs continue after disconnect. Keep WanGP running and use **Reconnect to batch** after reopening the tab.")
                     reuse = gr.Checkbox(label="Keep models loaded between videos", value=True,
                                         info="Reuse weights until the batch ends. Disable for a fresh worker per clip.")
                 folder_mode.change(lambda enabled: (gr.update(visible=not enabled), gr.update(visible=enabled)),
@@ -447,6 +551,7 @@ class H3DepthPlugin(WAN2GPPlugin):
                 report = gr.Textbox(label="Requirements", interactive=False, value=check(False, LABELS[:2]))
                 with gr.Row():
                     run = gr.Button("Generate depth", variant="primary")
+                    reconnect = gr.Button("Reconnect to batch")
                     stop = gr.Button("Cancel")
         status = gr.Textbox(label="Job status", interactive=False, info="Each run saves a diagnostic log in the output folder under logs.")
         preview = gr.Video(label="Comparison or depth preview", interactive=False)
@@ -457,10 +562,12 @@ class H3DepthPlugin(WAN2GPPlugin):
             swapped = gr.File(label="Swapped MP4")
             swap_button.click(swap_eyes, [swap_source, crf], swapped, api_name=False)
         verify.click(check, [upscale, choices, decoder, auto_strength, auto_convergence], report, queue=False)
-        stop.click(self.cancel, queue=False, api_name=False)
+        stop.click(self.cancel, outputs=status, queue=False, api_name=False)
+        reconnect.click(self.reconnect, outputs=[status, preview, files],
+                        concurrency_limit=None, api_name=False)
         run.click(self.generate, [self.state, source, start, end, rate, size, window, context,
                   blend, seed, packing, sensitivity, upscale, choices, audio, invert, debug,
                   layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, profile, reuse, depth_audio,
                   decoder, fast_head, width, height, auto_strength, auto_convergence, lo, hi, mode,
-                  stability, guard, overlays, smooth, edge, grow, shrink, inpaint_size, crf], [status, preview, files],
-                  concurrency_limit=1, api_name=False)
+                  stability, guard, overlays, smooth, edge, grow, shrink, inpaint_size, crf, resume], [status, preview, files],
+                  concurrency_limit=None, api_name=False)

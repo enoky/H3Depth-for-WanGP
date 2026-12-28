@@ -1,4 +1,5 @@
 """Discover local videos and publish a completed worker's exports without overwriting files."""
+import hashlib
 import json
 from itertools import count
 from pathlib import Path
@@ -39,6 +40,74 @@ def discover(input_dir, output_dir, formats):
             raise ValueError(f"Choose another output folder to avoid writing through {folder}")
         folder.mkdir(parents=True, exist_ok=True)
     return videos, dest
+
+
+def digest(path, cancel=None):
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            if cancel is not None and cancel.is_set():
+                return None
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def signature(job, source, version, cancel):
+    """Fingerprint the input and rendering options, ignoring scheduling choices."""
+    options = {key: value for key, value in job.items()
+               if key not in {"resume", "reuse", "startup", "memory", "paths", "formats"}}
+    options["fast_head"] = job.get("memory", {}).get("fast_head", True)
+    options["formats"] = sorted(job["formats"])
+    models = {}
+    for key, path in job.get("paths", {}).items():
+        stat = Path(path).stat()
+        models[key] = (str(path), stat.st_size, stat.st_mtime_ns)
+    payload = [version, str(source.resolve()), digest(source, cancel), options, models]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def verified_reports(dest):
+    index = {}
+    folder = dest / "sync"
+    if folder.is_symlink():
+        return index
+    for path in folder.glob("*_sync.json"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if report["status"] == "verified" and report["errors"] == []:
+                index.setdefault(report["resume"]["signature"], []).append((path, report))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue  # Older, damaged and incomplete reports are never proof of completion.
+    return index
+
+
+def completed(index, dest, job, key, cancel):
+    """Derive paths from the export schema, never from untrusted JSON filenames."""
+    layout = "RLF" if job["cross"] else "LRF"
+    for path, report in index.get(key, []):
+        stem = path.name.removesuffix("_sync.json")
+        try:
+            frames = report["expected_frames"]
+            if not (frames > 0 and frames == report["generated_frames"] == report["decoded_frames"]):
+                continue
+            hashes = report["resume"]["files"]
+            expected = []
+            for kind in job["formats"]:
+                _, folder, suffix, extensions = EXPORTS[kind]
+                if report["outputs"][kind]["frames"] != frames:
+                    break
+                for ext in extensions:
+                    expected.append(dest / folder / f"{stem}_{suffix.format(layout)}.{ext}")
+            else:
+                if all(not f.parent.is_symlink() and not f.is_symlink() and f.is_file()
+                       and f.stat().st_size and digest(f, cancel) == hashes[f.relative_to(dest).as_posix()]
+                       for f in expected):
+                    return path
+        except (KeyError, TypeError, OSError):
+            continue
+    return None
 
 
 def publish(work, dest, job):
@@ -87,6 +156,10 @@ def publish(work, dest, job):
                         data = json.loads(path.read_text())
                         if path == report:
                             data["source"]["file"] = source.name
+                            if job.get("signature") and data.get("status") == "verified" and not data["errors"]:
+                                # The report is published last, after media and sidecars.
+                                hashes = {f.relative_to(dest).as_posix(): digest(f) for f in reserved[:-1]}
+                                data["resume"] = {"signature": job["signature"], "files": hashes}
                             for index, kind in media.items():
                                 data["outputs"][kind]["file"] = reserved[index].name
                         else:

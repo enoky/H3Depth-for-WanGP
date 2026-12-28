@@ -177,6 +177,12 @@ bash setup.sh start
 
 H3Depth takes a snapshot of supported video files directly inside the input folder and processes them in filename order. It skips subfolders and symbolic links. Check **Job status** for progress and failed filenames. A failed clip does not stop the batch. **Cancel** stops the current worker and the remaining queue. Completed files stay on disk. Retrieve batch outputs from the selected server directory.
 
+**Background batches (v1.5).** Once Job status shows the batch has started, you can close the browser or disconnect from Gradio. Keep WanGP, its launch terminal and the pod running. Reopen H3Depth and click **Reconnect to batch** to follow the current clip or see the most recent result. You do not need to re-enter the folders to reconnect. **Cancel** works after reconnecting. Only one H3Depth job can run at a time. These controls use the WanGP login when available. On an unauthenticated server all visitors share batch controls. Use a private instance. Single uploads still depend on their original connection.
+
+**Resume after a restart.** After a server restart or cancellation, enter the same folders and settings and click **Generate depth** with **Skip verified clips on resume** enabled (the default). This starts a new batch. H3Depth checks the source path and SHA-256, processing choices, plugin version and model file metadata. It reuses a clip only when its verified sync report matches and all selected outputs and JSON sidecars still match their recorded hashes. Checking large files can take time. Keep the `sync` folder alongside the exports.
+
+Interrupted clips restart from the beginning. Missing, changed or unverified exports and clips from versions before v1.5 run again with new numbered filenames. Turn off skipping to intentionally render another copy. Resume works whether or not models are kept loaded.
+
 **Keep models loaded between videos** is on by default for folder batches. The worker loads the transformer, VAE and D10 weights once and reuses them. Between clips it frees temporary tensors and moves models out of GPU memory as needed. Expect system RAM to remain in use until the batch finishes or you cancel. If a worker crashes, the next clip starts in a new worker. Disable the checkbox for a separate process per clip. Single uploads always release their worker when finished.
 
 For `concert.mov`, the selected exports use these paths relative to the output directory. Single uploads follow the same naming inside their individual job folders.
@@ -211,7 +217,7 @@ cd /workspace/results/logs && tail -n 100 -f "$(ls -t h3depth-*.log | head -1)"
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_stereo tests.test_batch tests.test_windows tests.test_linux tests.test_reuse tests.test_sync
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_stereo tests.test_background tests.test_batch tests.test_windows tests.test_linux tests.test_reuse tests.test_sync
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.
