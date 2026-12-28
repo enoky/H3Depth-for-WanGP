@@ -95,7 +95,7 @@ The H3 decoder uses tiles up to 256 px wide and tall with at least 64 px of over
 
 ### Rowan D10 files
 
-Paths are relative to `/workspace/H3Depth/models`. The full Hugging Face release includes all four files.
+Paths are relative to `/workspace/H3Depth/models`. The full Hugging Face release includes the first four files. Auto 3D downloads two additional models on first use.
 
 | File | Source or use |
 | --- | --- |
@@ -103,6 +103,8 @@ Paths are relative to `/workspace/H3Depth/models`. The full Hugging Face release
 | `depth_heads/h3_depth_head_c_d10.safetensors` | Required from the original D10 release |
 | `depth_heads/h3_depth_head_2x_d10.safetensors` | Optional 2× pass |
 | `rowan_inpaint/Rowan_High-Depth_Inpaint_v1-Medium.pth` | Optional Rowan stereo inpainting |
+| `h3_auto3d/clip_vitb32_laion400m_visual_fp16.pth` | Optional Auto 3D shot rating from [OpenCLIP](https://github.com/mlfoundations/open_clip/releases/tag/v0.2-weights) |
+| `h3_auto3d/iw3_sod_v1.pth` | Optional Auto 3D subject detection from [nunif/iw3](https://github.com/nagadomi/nunif/releases/tag/0.0.0) |
 
 Use only trusted weights. The adapter uses PyTorch’s restricted weights-only loader for Rowan inpainting.
 
@@ -111,6 +113,26 @@ Use only trusted weights. The adapter uses PyTorch’s restricted weights-only l
 The [MIT license](LICENSE) covers the WanGP integration. MiniMax H3 and the D10 model weights have separate terms. Review the [MiniMax H3 Community License Agreement](LICENSE_MiniMax-H3.txt), including its territorial and commercial restrictions, before use. Keep the agreement and [NOTICE](NOTICE) with any permitted redistribution of MiniMax H3 works.
 
 See the [D10 training data and dataset licenses](TRAINING_DATA.md) and [individual Objaverse model credits](ATTRIBUTION_objaverse_d10.md). The original H3Depth distribution and model weights are supplied separately from this repository. Rowan’s [Hugging Face node code](https://huggingface.co/Rowan3D/H3Depth/blob/ffc24e9b20036396cc68360fe389590af68ef077/custom_nodes/h3_depth_tools/LICENSE) carries its own GPLv3 license. Setup keeps a copy alongside the adapted nodes.
+
+## Rowan feature support in v1.4
+
+The plugin uses the [official D10 tools](https://huggingface.co/Rowan3D/H3Depth/tree/ffc24e9b20036396cc68360fe389590af68ef077/custom_nodes/h3_depth_tools). After updating the plugin, [refresh the adapter](#upgrading-to-v14) before using the new controls.
+
+| Feature | WanGP behavior |
+| --- | --- |
+| Automatic strength | Rates shots with OpenCLIP. Set minimum, typical **Strength** and maximum for wide, medium and close shots. |
+| Automatic convergence | Tracks the subject. A convergence of 0.5 puts the subject at screen depth. Edge protection can keep objects touching the sides behind the screen. |
+| Adaptation | **follow** smooths within each shot. **per shot** targets a steady value for each shot. **never jumps** smooths across cuts. Increase stability to reduce variation. |
+| Stereo rendering | Choose foreground growth or shrinkage, edge correction, smoothing, inpaint size and compression quality. Both eyes use one crop based on the largest possible shift across all frames. |
+| Diagnostics | Burn strength, convergence and focus into stereo and comparison videos. Enable motion and window overlays separately. Leave these off for clean exports. |
+| Swap eyes | Upload a finished side-by-side video. The separate button re-encodes the swapped view as MP4, copies compatible audio and keeps the original. No H3 inference is needed. |
+| Exact dimensions | Set both width and height in multiples of 32 to override the processing long side. This can stretch the image. Leave both at zero to preserve aspect ratio. |
+| Fast depth head | Rowan’s channels-last BF16 path runs by default on supported CUDA devices. Disable it for the standard head. |
+| INT8 decoding | **Auto** prefers WanGP’s prequantized INT8 ConvRot VAE and falls back to the installed FP16 VAE. Explicit selections require that checkpoint. WanGP uses its own kernels and does not convert FP16 weights through Comfy Kitchen. |
+
+**Auto 3D is opt-in.** Select a stereo export or a comparison, then enable either automatic control. First use downloads about 610 MB from the upstream releases linked above, checks both SHA-256 hashes and saves the visual part of OpenCLIP in FP16. Allow about 1 GB of temporary disk space. To run offline, copy the two prepared files into `H3_MODELS/h3_auto3d`. Each clip is analyzed once for all selected stereo exports. Comparison overlays show the selected values. RGBD keeps the manual settings. Depth-only jobs skip Auto 3D entirely.
+
+WanGP retains its own upload, batch, cancellation, progress and memory controls. ComfyUI graph nodes, its browser and server routes, the hardware statistics panel and Windows Owl3D Shift app automation are outside this integration.
 
 ## Processing and outputs
 
@@ -132,10 +154,14 @@ After each clip, H3Depth decodes the source and finished videos to check frame c
 
 Matroska stores timestamps to millisecond precision. Even silent clips can accumulate small duration rounding errors if your editor places clips by container duration. For constant-rate footage, align clips by frame count at the original rational frame rate. Use the source timing for variable-rate footage.
 
-**Upgrading from v1.2 or earlier** requires refreshing the D10 reader. After updating this checkout, rerun the local installer and choose **Yes**. On RunPod, stop WanGP and run these commands from the updated H3Depth-for-WanGP directory.
+### Upgrading to v1.4
+
+Older installations can reuse all four D10 weights. If the original tools lack Auto 3D, setup fetches the verified [nodes-only ZIP](https://huggingface.co/Rowan3D/H3Depth/resolve/ffc24e9b20036396cc68360fe389590af68ef077/H3Depth_nodes_only.zip) (614 KiB) into the H3Depth folder. You can also place it there manually under its original filename. The older source stays intact. Offline installations without the ZIP retain the older feature set.
+
+After updating this checkout, rerun the local installer and choose **Yes**. On RunPod, stop WanGP and run these commands from the updated H3Depth-for-WanGP directory.
 
 ```bash
-python3 prepare_rowan.py "${H3_HOME:-/workspace/H3Depth}"
+python3 prepare_rowan.py "${H3_HOME:-/workspace/H3Depth}" --upgrade
 bash setup.sh start
 ```
 
@@ -173,7 +199,7 @@ Stereo uses `LRF` for parallel and `RLF` for cross-eyed. Stereo and RGBD keep ma
 From the checkout, run `bash tests/install.sh` for installation and config checks. The ZIP extraction test runs when the archive is present. With default RunPod paths, run the remaining tests separately.
 
 ```bash
-PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_batch tests.test_windows tests.test_linux tests.test_reuse tests.test_sync
+PYTHONPATH=/workspace/WanGP /opt/wangp/venv/bin/python -m unittest tests.test_d10 tests.test_plugin tests.test_native tests.test_exports tests.test_stereo tests.test_batch tests.test_windows tests.test_linux tests.test_reuse tests.test_sync
 ```
 
 The native tests use WanGP's transformer and decoder with small random weights and substitute CPU-safe memory planning. The CPU export test uses a generated test clip and synthetic depth. It checks frame counts, audio, 16-bit encoding, stereo and RGBD. To verify inference on a provisioned GPU, process a clip longer than one window, check continuity at the joins, and test the optional 2× and inpainting weights separately.

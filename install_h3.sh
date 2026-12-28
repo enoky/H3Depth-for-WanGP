@@ -34,7 +34,7 @@ install_h3() {
     fi
     if [ -f "$H3_HOME/custom_nodes/h3_depth_tools/nodes_video.py" ]; then
         log "Preparing Rowan D10 for native WanGP"
-        "$VENV_DIR/bin/python" "$SCRIPT_DIR/prepare_rowan.py" "$H3_HOME"
+        "$VENV_DIR/bin/python" "$SCRIPT_DIR/prepare_rowan.py" "$H3_HOME" --upgrade
         "$VENV_DIR/bin/python" -I "$WANGP_DIR/plugins/h3depth/worker.py" --check
     fi
 }

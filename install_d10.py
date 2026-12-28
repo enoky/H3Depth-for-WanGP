@@ -78,6 +78,37 @@ def fetch(archive):
         raise ValueError("Hugging Face ZIP failed SHA-256 verification. Retry the download.")
 
 
+def upgrade_nodes(src, home):
+    """Prepare legacy users from a separate verified source tree. Keep their originals."""
+    name = "H3Depth_nodes_only.zip"
+    cache = home / name
+    spec = dict(size=628095, sha256="4a52964c4e960c3963add21efa7ac26e1a2783d00da0e6aad9d61a008213ad7e")
+    if not cache.exists():
+        print("Fetching updated H3Depth tools (614 KiB)...", flush=True)
+        try:
+            with urlopen(URL.replace(ARCHIVE, name), timeout=30) as stream:
+                data = stream.read(spec["size"] + 1)
+        except (OSError, HTTPException):
+            print(f"Offline: keeping original features. Place {name} in {home} to upgrade.")
+            return src
+        if hashlib.sha256(data).hexdigest() != spec["sha256"]:
+            raise ValueError("Unexpected H3Depth tools archive")
+        with cache.open("xb") as out:
+            out.write(data)
+    if not matches(cache, spec):
+        raise ValueError(f"Wrong H3Depth tools checksum: {cache}")
+    root = home / "hf_nodes"
+    with zipfile.ZipFile(cache) as package:
+        for path, expected in RELEASE["files"].items():
+            if path.startswith("custom_nodes/"):
+                dest = root / path
+                if dest.exists() and not matches(dest, expected):
+                    raise ValueError(f"Modified H3Depth tools file: {dest}")
+                if not dest.exists():
+                    package.extract(path, root)
+    return root / "custom_nodes/h3_depth_tools"
+
+
 def target(name, home, models):
     if name.startswith("models/"):
         return models / name.removeprefix("models/")

@@ -155,7 +155,7 @@ done
     if not home.is_absolute() or not models.is_absolute():
         raise ValueError("H3_HOME and H3_MODELS must be absolute paths.")
     install_d10.install(ROOT / install_d10.ARCHIVE, home, models)
-    prepare_rowan.prepare(home / "custom_nodes/h3_depth_tools", home / "rowan_d10")
+    prepare_rowan.prepare(home / "custom_nodes/h3_depth_tools", home / "rowan_d10", upgrade=True)
     plugin = root / "plugins/h3depth"
     shutil.copytree(ROOT / "plugins/h3depth", plugin, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__"))

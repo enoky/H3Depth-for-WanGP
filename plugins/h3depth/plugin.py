@@ -14,7 +14,7 @@ import gradio as gr
 from shared.utils.plugins import WAN2GPPlugin
 from shared.utils.process_locks import try_acquire_GPU_ressources, release_GPU_ressources
 
-from . import batch, settings as cfg
+from . import batch, settings as cfg, stereo
 
 ID = "H3Depth"
 LABELS = list(cfg.FORMATS)
@@ -59,13 +59,27 @@ def memory_settings(host, override):
                 dynamic=bool(dynamic(int(profile), "video")) if dynamic else profile in (0, 1, 3, 3.5))
 
 
-def check(upscale, choices):
+def swap_eyes(source, crf):
+    try:
+        return stereo.swap(source, cfg.OUTPUT, crf)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise gr.Error(f"Eye swap failed. {exc}") from exc
+
+
+def check(upscale, choices, decoder="Auto", auto_strength=False, auto_convergence=False):
     formats = list(dict.fromkeys(cfg.FORMATS[x] for x in choices))
-    missing = cfg.missing(upscale, formats)
+    missing = cfg.missing(upscale, formats, decoder)
     if missing:
         return "Missing or empty files and tools (run setup.sh install after upgrading)\n" + "\n".join(missing)
-    paths = cfg.model_paths(upscale, formats)
-    return f"WanGP Ref2VA Pruned · {paths['unet']}\nVideo VAE · {paths['vae']}"
+    paths = cfg.model_paths(upscale, formats, decoder)
+    extra = ""
+    if auto_strength or auto_convergence:
+        if not (cfg.NODES / "auto3d.py").is_file():
+            return "Run the updated installer to enable Auto 3D."
+        for name in stereo.MODELS:
+            path = cfg.MODELS / "h3_auto3d" / name
+            extra += f"\n{name} · {'installed' if path.is_file() else 'download on first use'}"
+    return f"WanGP Ref2VA Pruned · {paths['unet']}\nVideo VAE · {paths['vae']}{extra}"
 
 
 def tail(path, start=0):
@@ -249,7 +263,10 @@ class H3DepthPlugin(WAN2GPPlugin):
     def generate(self, state, source, start, end, rate, size, window, context, blend,
                  seed, packing, sensitivity, upscale, choices, audio, invert, debug,
                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir,
-                 profile, reuse, depth_audio, request: gr.Request):
+                 profile, reuse, depth_audio, request: gr.Request, decoder="Auto", fast_head=True,
+                 width=0, height=0, auto_strength=False, auto_convergence=False, lo=1, hi=8,
+                 mode="follow", stability="medium", guard=False, overlays=None, smooth=1,
+                 edge=2, grow=1, shrink=0, inpaint_size=1280, crf=16):
         if not choices:
             raise gr.Error("Select at least one export.")
         if not folder_mode and (not source or not Path(source).is_file()):
@@ -260,15 +277,30 @@ class H3DepthPlugin(WAN2GPPlugin):
                 videos, destination = batch.discover(input_dir, output_dir, formats)
             except (ValueError, OSError) as exc:
                 raise gr.Error(str(exc)) from exc
-        if cfg.missing(upscale, formats):
-            raise gr.Error(check(upscale, choices))
-        job = dict(paths=cfg.model_paths(upscale, formats), start=start, end=end, rate=rate,
+        if bool(width) != bool(height) or width % 32 or height % 32:
+            raise gr.Error("Set both dimensions to multiples of 32 or leave both at zero.")
+        if not set(formats).intersection({"stretch", "inpaint", "compare"}):
+            auto_strength = auto_convergence = False
+            overlays = []
+        if auto_strength and not lo <= strength <= hi:
+            raise gr.Error("Set the typical strength between the automatic minimum and maximum.")
+        if (width or auto_strength or auto_convergence or overlays) and not (cfg.NODES / "auto3d.py").is_file():
+            raise gr.Error("Run the updated installer to enable the new Rowan tools.")
+        if cfg.missing(upscale, formats, decoder):
+            raise gr.Error(check(upscale, choices, decoder, auto_strength, auto_convergence))
+        job = dict(paths=cfg.model_paths(upscale, formats, decoder), start=start, end=end, rate=rate,
                    size=int(size), window=int(window), context=int(context), blend=int(blend),
                    seed=int(seed), packing=PACKING[packing], sensitivity=sensitivity,
                    upscale=upscale, formats=formats, audio=audio, depth_audio=depth_audio, invert=invert, debug=debug,
                    cross=layout == "Cross-eyed", strength=strength, convergence=convergence,
                    size3d=int(size3d), memory=memory_settings(self, profile), startup=startup_options(),
+                   dimensions=[int(width), int(height)] if width else None,
+                   auto_strength=auto_strength, auto_convergence=auto_convergence,
+                   lo=lo, hi=hi, mode=mode, stability=stability, guard=guard,
+                   overlays=overlays or [], smooth=smooth, edge=int(edge), grow=int(grow),
+                   shrink=int(shrink), inpaint_size=int(inpaint_size), crf=int(crf),
                    reuse=folder_mode and reuse)
+        job["memory"]["fast_head"] = fast_head
         if not try_acquire_GPU_ressources(state, ID, ID):
             raise gr.Error("WanGP is using the GPU. Try again after the current job finishes.")
         try:
@@ -311,6 +343,15 @@ class H3DepthPlugin(WAN2GPPlugin):
                 profile = gr.Dropdown(list(PROFILES.items()), value=-1, label="Transformer memory profile",
                                       info="Applies to this run only. The VAE uses separate memory management.")
                 upscale = gr.Checkbox(label="2× depth head")
+                with gr.Accordion("Decoder and exact dimensions", open=False):
+                    decoder = gr.Radio(["Auto", "INT8", "FP16"], value="Auto", label="Video VAE",
+                                       info="Auto prefers WanGP INT8 ConvRot. FP16 requires the separate FP16 file.")
+                    fast_head = gr.Checkbox(value=True, label="Fast BF16 depth head",
+                                            info="Uses the standard head on unsupported devices.")
+                    gr.Markdown("Leave both dimensions at zero to preserve aspect ratio. Exact dimensions override the long side and may stretch the image.")
+                    with gr.Row():
+                        width = gr.Slider(0, 4096, 0, step=32, label="Width")
+                        height = gr.Slider(0, 4096, 0, step=32, label="Height")
                 with gr.Accordion("Motion and continuity", open=False):
                     context = gr.Radio([2, 7, 12, 17], value=12, label="Context · latents")
                     blend = gr.Slider(0, 15, 5, step=1, label="Handover · latents")
@@ -323,13 +364,30 @@ class H3DepthPlugin(WAN2GPPlugin):
                 depth_audio = gr.Checkbox(value=False, label="Audio for depth MKV and preview",
                                            info="Leave off for editing. AAC padding can add time at every cut.")
                 invert = gr.Checkbox(label="Invert depth exports")
-                debug = gr.Checkbox(label="Show window and motion overlay in comparison")
+                debug = gr.Checkbox(label="Show window and motion overlay in comparison and stereo")
                 with gr.Accordion("Stereo and RGBD", open=False):
                     layout = gr.Radio(["Parallel", "Cross-eyed"], value="Parallel", label="Stereo layout")
                     strength = gr.Slider(0.1, 40, 5, step=0.1, label="Strength · %")
                     convergence = gr.Slider(0, 1, 0.5, step=0.01, label="Convergence",
                                             info="Stereo exports automatically crop both eyes to hide stretched borders.")
-                    size3d = gr.Slider(0, 4096, 0, step=32, label="Output long side · 0 keeps source size")
+                    size3d = gr.Slider(0, 8192, 0, step=2, label="Output long side · 0 keeps source size")
+                    smooth = gr.Slider(0, 5, 1, step=0.1, label="Depth smoothing · px")
+                    edge = gr.Slider(0, 12, 2, step=1, label="Edge fix")
+                    grow = gr.Slider(0, 16, 1, step=1, label="Grow foreground")
+                    shrink = gr.Slider(0, 16, 0, step=1, label="Shrink foreground")
+                    inpaint_size = gr.Slider(256, 4096, 1280, step=32, label="Inpaint size")
+                    crf = gr.Slider(0, 40, 16, step=1, label="Stereo and RGBD CRF · lower is higher quality")
+                with gr.Accordion("Auto 3D and diagnostic overlays", open=False):
+                    gr.Markdown("For stereo and comparison exports. Automatic controls download about 610 MB on first use. RGBD uses manual values.")
+                    auto_strength = gr.Checkbox(value=False, label="Automatic strength", info="Strength above controls medium shots.")
+                    with gr.Row():
+                        lo = gr.Slider(0, 30, 1, step=0.5, label="Minimum strength")
+                        hi = gr.Slider(0, 30, 8, step=0.5, label="Maximum strength")
+                    auto_convergence = gr.Checkbox(value=False, label="Automatic convergence", info="At 0.5 the subject sits at screen depth.")
+                    guard = gr.Checkbox(label="Keep side edges behind the screen during automatic convergence")
+                    mode = gr.Radio(["follow", "per shot", "never jumps"], value="follow", label="Adaptation")
+                    stability = gr.Radio(["low", "medium", "high", "very high"], value="medium", label="Stability")
+                    overlays = gr.CheckboxGroup(["strength", "convergence", "focus"], label="Burn into stereo and comparison")
                 verify = gr.Button("Check requirements")
                 report = gr.Textbox(label="Requirements", interactive=False, value=check(False, LABELS[:2]))
                 with gr.Row():
@@ -338,9 +396,16 @@ class H3DepthPlugin(WAN2GPPlugin):
         status = gr.Textbox(label="Job status", interactive=False)
         preview = gr.Video(label="Comparison or depth preview", interactive=False)
         files = gr.File(label="Downloads", file_count="multiple", interactive=False)
-        verify.click(check, [upscale, choices], report, queue=False)
+        with gr.Accordion("Swap eyes in a finished side-by-side video", open=False):
+            swap_source = gr.File(label="Side-by-side video", file_types=["video"], type="filepath")
+            swap_button = gr.Button("Swap left and right")
+            swapped = gr.File(label="Swapped MP4")
+            swap_button.click(swap_eyes, [swap_source, crf], swapped, api_name=False)
+        verify.click(check, [upscale, choices, decoder, auto_strength, auto_convergence], report, queue=False)
         stop.click(self.cancel, queue=False, api_name=False)
         run.click(self.generate, [self.state, source, start, end, rate, size, window, context,
                   blend, seed, packing, sensitivity, upscale, choices, audio, invert, debug,
-                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, profile, reuse, depth_audio], [status, preview, files],
+                  layout, strength, convergence, size3d, folder_mode, input_dir, output_dir, profile, reuse, depth_audio,
+                  decoder, fast_head, width, height, auto_strength, auto_convergence, lo, hi, mode,
+                  stability, guard, overlays, smooth, edge, grow, shrink, inpaint_size, crf], [status, preview, files],
                   concurrency_limit=1, api_name=False)

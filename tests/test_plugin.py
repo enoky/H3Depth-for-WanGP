@@ -31,6 +31,10 @@ class PluginTests(TestCase):
         self.assertEqual(layout.value, "Parallel")
         fields = {getattr(c, "label", None): getattr(c, "value", None) for c in ui.blocks.values()}
         self.assertEqual(fields["Frame rate"], "Source")
+        self.assertFalse(fields["Automatic strength"])
+        self.assertFalse(fields["Automatic convergence"])
+        self.assertTrue(fields["Fast BF16 depth head"])
+        self.assertEqual(fields["Video VAE"], "Auto")
         self.assertFalse(fields["Audio for depth MKV and preview"])
         self.assertTrue(fields["Audio for comparison, stereo and RGBD"])
         self.assertTrue(any(getattr(c, "value", None) == "Generate depth" for c in ui.blocks.values()))

@@ -40,6 +40,8 @@ class NativeTests(unittest.TestCase):
             paths = settings.model_paths(False, [])
             self.assertEqual(paths["unet"], str(root / int8))
             self.assertEqual(paths["vae"], str(root / subdir))
+            self.assertEqual(settings.model_paths(False, [], "FP16")["vae"], str(root / fp16))
+            self.assertEqual(settings.model_paths(False, [], "INT8")["vae"], str(root / subdir))
             self.assertNotIn("2x", paths)
             self.assertNotIn("inpaint", paths)
 

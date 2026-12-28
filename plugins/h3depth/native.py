@@ -1,4 +1,5 @@
 """Rowan D10 inference on WanGP's Ref2VA transformer and stock video VAE."""
+from pathlib import Path
 from contextlib import contextmanager
 import time
 
@@ -125,6 +126,15 @@ class DepthVAE:
         finally:
             handle.remove()
         stock = decoder.unpatchify(decoder.proj_out(tokens), t, h, w)
+        if getattr(self, "fast", False):
+            from rowan_d10.depth_head import stock_to_depth, depth_to_pixels
+            from rowan_d10.fast_head import FastHead
+            if self.fast_head is None:
+                self.fast_head = FastHead(self.head.head, self.device)
+            return depth_to_pixels(torch.cat([
+                self.fast_head(token, t, h, w, stock_to_depth(pixel.float()))
+                for token, pixel in zip(tokens.split(1), stock.split(1))
+            ]))
         return run_head(self.head.head.to(self.device), tokens, stock, t, h, w, dtype=torch.bfloat16)
 
 
@@ -241,6 +251,11 @@ def pipeline(h3, paths, caption_path, memory):
         lcm.eval().requires_grad_(False)
 
     vae = DepthVAE(_load_video_vae(paths["vae"], qkv_splitting=False), head, torch.device("cuda"))
+    vae.fast_head = None
+    vae.fast = (memory.get("fast_head", True) and torch.cuda.is_bf16_supported()
+                and hasattr(torch.nn.functional, "rms_norm")
+                and Path(h3.__file__).with_name("fast_head.py").is_file())
+    print(f"H3> Depth head: {'fast BF16' if vae.fast else 'standard'}", flush=True)
     model = _load_transformer(paths["unet"], torch.bfloat16)
     manager = offload.profile({"transformer": model}, **profile_options(memory), quantizeTransformer=False,
                               loras=["transformer"], cudaGraphs=False)
@@ -252,6 +267,7 @@ def pipeline(h3, paths, caption_path, memory):
     def park():
         # Keep MMGP hooks, the loaded LoRA and merged VAE weights for the next clip.
         manager.unload_all()
+        vae.fast_head = None
         vae.model.cpu()
         head.cpu()
         if lcm is not None:
@@ -263,6 +279,7 @@ def pipeline(h3, paths, caption_path, memory):
         if manager is not None:
             manager.release()
             manager = None
+            vae.fast_head = None
             vae.model.cpu()
             head.cpu()
             if lcm is not None:

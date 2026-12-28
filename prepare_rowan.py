@@ -29,7 +29,11 @@ STEREO_EMIT = """    # Bound abs(k * (nearness - convergence)) for every frame, 
 """
 
 
-def prepare(src, dst):
+def prepare(src, dst, upgrade=False):
+    if upgrade and not (src / "auto3d.py").exists():
+        from install_d10 import upgrade_nodes
+        src = upgrade_nodes(src, dst.parent)
+
     def read(name):
         return (src / name).read_text(encoding="utf-8")
 
@@ -78,16 +82,28 @@ def prepare(src, dst):
         # The Hugging Face release delegates memory management to ComfyUI and
         # omits the old live RGBD exporter. Keep both paths native to WanGP.
         shutil.copyfile(Path(__file__).with_name("rgbd_export.py"), dst / "rgbd_export.py")
-        export = export.replace('"latents" in debug and depth.get("debug")', 'debug and depth.get("debug")')
+        shutil.copyfile(src / "fast_head.py", dst / "fast_head.py")
+        shutil.copytree(src / "auto3d_data", dst / "auto3d_data", dirs_exist_ok=True)
+        auto = splice(read("auto3d.py"), "def model_path(", "def analyse(")
+        auto = auto.replace("def analyse(depth, readers, *,", "def analyse(depth, readers, *, model_dir,")
+        auto = auto.replace("model_path(", "os.path.join(model_dir, ")
+        save("auto3d.py", auto)
+        export = export.replace('    overlay = DebugOverlay', '    if isinstance(debug, bool):\n        debug = ["latents"] if debug else []\n    overlay = DebugOverlay')
         export = splice(export, "    from .long_video import make_room", "    def at(i):")
-        export = splice(export, "def analyse_auto3d(", "def save_depth(")
+        # Use a single crop across all frames, including delayed inpaint output.
+        emit = STEREO_EMIT.replace("k * max(convergence, 1.0 - convergence)",
+                                   "max(scale * max(c, 1.0 - c) for scale, c in map(at, range(n)))")
+        emit = emit.replace("    top =", """    if 2 * margin >= w:
+        raise ValueError("Auto 3D requires a smaller maximum strength for this clip")
+    settings["auto_strength"] = "strength" in auto
+    settings["auto_convergence"] = "convergence" in auto
+    top =""")
         export = export.replace('    tag =', """    if mode == "rgbd":
         from .rgbd_export import write_rgbd
         return write_rgbd(depth, base, w, h, prep, audio, settings, crf, progress)
 
-    k = 0.5 * strength / 100 * w
     tag =""")
-        export = splice(export, "    def emit(left, right):", "        nonlocal done", STEREO_EMIT)
+        export = splice(export, "    def emit(left, right):", "        nonlocal done", emit)
     else:
         export = splice(export, "    def emit(left, right):", "        pair = torch.cat", STEREO_EMIT)
     export = export.replace('depth["frames"] / float(Fraction(depth["fps"]))',
@@ -121,4 +137,4 @@ def prepare(src, dst):
 
 if __name__ == "__main__":
     home = Path(sys.argv[1])
-    prepare(home / "custom_nodes/h3_depth_tools", home / "rowan_d10")
+    prepare(home / "custom_nodes/h3_depth_tools", home / "rowan_d10", upgrade="--upgrade" in sys.argv)

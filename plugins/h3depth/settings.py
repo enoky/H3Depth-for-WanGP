@@ -37,11 +37,13 @@ FORMATS = {
 }
 
 
-def model_paths(upscale, formats):
+def model_paths(upscale, formats, decoder="Auto"):
     # Resolve in the host, where the user’s active checkpoint roots are registered.
     from shared.utils import files_locator
     paths = {}
     for key, names in BASE.items():
+        if key == "vae" and decoder != "Auto":
+            names = names[:-1] if decoder == "INT8" else names[-1:]
         for name in names:
             path = files_locator.locate_file(name, error_if_none=False)
             if path:
@@ -54,10 +56,12 @@ def model_paths(upscale, formats):
     return paths
 
 
-def missing(upscale, formats):
-    paths = model_paths(upscale, formats)
+def missing(upscale, formats, decoder="Auto"):
+    paths = model_paths(upscale, formats, decoder)
     errors = ["WanGP checkpoints · " + " or ".join(names)
               for key, names in BASE.items() if key not in paths]
+    if "vae" not in paths and decoder != "Auto":
+        errors.append(f"Selected {decoder} VAE unavailable. Choose Auto or install that checkpoint.")
     required = [PYTHON, NODES / "__init__.py", CAPTION, *map(Path, paths.values())]
     errors.extend(str(p) for p in required if not p.is_file() or not p.stat().st_size)
     return errors + [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]

@@ -9,9 +9,9 @@ if __name__ == "__main__":
     root = Path(__file__).resolve()
     sys.path[:0] = [str(root.parent), str(root.parents[2])]
     import settings as cfg
-    import native, frame_sync
+    import native, frame_sync, stereo
 else:
-    from . import settings as cfg, native, frame_sync
+    from . import settings as cfg, native, frame_sync, stereo
 
 
 def backend(cpu=False):
@@ -37,7 +37,47 @@ def progress(i, n, info=None):
         status(f"{stage} {i} / {n or '?'} frames".strip())
 
 
+def phase(action, window, total, packing):
+    detail = f" · {packing:.2f}× packing" if packing is not None else ""
+    status(f"{action} · window {window}/{total}{detail}")
+
+
+progress.phase = phase
+
+
+def auto_settings(exporter, depth, job):
+    if not (job.get("auto_strength") or job.get("auto_convergence")):
+        return {}
+    status("Measuring shots and subject depth")
+    # MMGP may leave CUDA as the default device between batch items.
+    # Rowan creates CPU checkpoint modules and explicitly moves them to the GPU.
+    import torch
+    with torch.device("cpu"):
+        result = exporter.analyse_auto3d(
+            depth, progress, model_dir=cfg.MODELS / "h3_auto3d", lo=job["lo"], hi=job["hi"],
+            typical=job["strength"], convergence=job["convergence"], mode=job["mode"],
+            stability=job["stability"], guard=job["guard"])
+    keys = ["at", "focus", "sure"]
+    if job["auto_strength"]:
+        keys.extend(["strength", "range"])
+    if job["auto_convergence"]:
+        keys.append("convergence")
+    status(f"Auto 3D · {len(result['cuts'])} shot(s)")
+    return {key: result[key] for key in keys}
+
+
 def export(h3, depth, job, dest):
+    auto = auto_settings(h3.export3d, depth, job)
+    debug = list(job.get("overlays", []))
+    if job["debug"]:
+        debug.append("latents")
+    modern = hasattr(h3.export3d, "analyse_auto3d")
+    options = dict(auto=auto, debug=debug) if modern else {}
+    compare = {}
+    if modern and debug and "compare" in job["formats"]:
+        compare["stereo"] = h3.export3d.StereoDebug(
+            debug, auto, job["strength"], job["convergence"], depth["height"])
+    edge = job.get("edge", 2)
     outputs = {}
     for kind in job["formats"]:
         status(f"Writing {kind}")
@@ -45,14 +85,15 @@ def export(h3, depth, job, dest):
         if kind in ("stretch", "inpaint", "rgbd"):
             paths = h3.export3d.save_3d(
                 depth, kind, base, cross_eyed=job["cross"], strength=job["strength"],
-                convergence=job["convergence"], smooth=1.0, edge_x=2, edge_y=2,
-                dilate_out=1, dilate_in=0, long_side=job["size3d"],
+                convergence=job["convergence"], smooth=job.get("smooth", 1.0), edge_x=edge, edge_y=edge,
+                dilate_out=job.get("grow", 1), dilate_in=job.get("shrink", 0), long_side=job["size3d"],
                 inpaint_path=str(cfg.MODELS / cfg.WEIGHTS["inpaint"]) if kind == "inpaint" else None,
-                inpaint_size=1280, crf=16, use_audio=job["audio"], progress=progress)
+                inpaint_size=job.get("inpaint_size", 1280), crf=job.get("crf", 16),
+                use_audio=job["audio"], progress=progress, **options)
         else:
             audio = job["audio"] if kind == "compare" else job.get("depth_audio", False)
             paths = h3.export3d.save_depth(depth, kind, base, job["invert"], audio,
-                                           progress=progress, debug=job["debug"])
+                                           progress=progress, debug=debug if modern else job["debug"], **compare)
             if kind == "png16":
                 shutil.make_archive(base, "zip", base)
                 shutil.rmtree(base)
@@ -81,8 +122,11 @@ def validate(job):
 def load_video(h3, job):
     if not getattr(h3.video_io, "FRAME_EXACT", False):
         raise RuntimeError("Update the D10 reader. Run prepare_rowan.py with your H3Depth folder.")
-    return h3.H3LoadVideo().load("", job["start"], job["end"], job["rate"],
+    video = h3.H3LoadVideo().load("", job["start"], job["end"], job["rate"],
                                   path_override=job["source"])["result"][0]
+    if job.get("dimensions"):
+        video["size"] = job["dimensions"]
+    return video
 
 
 def infer(h3, pipe, video, job, dest):
@@ -128,6 +172,8 @@ def serve(h3, request, requests=None):
     job = json.loads(request.read_text())
     video = load_video(h3, job)
     validate(job)
+    if job.get("auto_strength") or job.get("auto_convergence"):
+        stereo.ensure_models(cfg.MODELS / "h3_auto3d", status)
     memory = job["memory"]
     paths = job["paths"]
     status(f'Loading WanGP Ref2VA Pruned and D10 · profile {memory["profile"]:g}')
