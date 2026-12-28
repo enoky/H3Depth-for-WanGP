@@ -1,22 +1,20 @@
-"""Optional, checksum-pinned installer for Rowan's D10 release on RunPod and Windows."""
+"""Optional, checksum-pinned installer for Rowan's D10 release on RunPod, Linux and Windows."""
 import hashlib
 import json
-import logging
+from http.client import HTTPException
 import os
 from pathlib import Path
-import runpy
-import subprocess
+import time
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
 ARCHIVE = "H3Depth_D10_ComfyUI.zip"
 RELEASE = json.loads((ROOT / "d10_release.json").read_text())
-URL = "https://gofile.io/d/dWSvnd8L"
-REV = "04f264e079ba984b6071f05979514fff3c2524e3"
-CLIENT_SHA256 = "e4064d5b6da15a06e30b9b9bdfecfe18981b72bd42795b80bb245417f1c13aac"
+LEGACY = json.loads((ROOT / "d10_legacy.json").read_text())
+URL = f"https://huggingface.co/Rowan3D/H3Depth/resolve/{RELEASE['revision']}/{ARCHIVE}"
 CHUNK = 1024 * 1024
 
 
@@ -37,52 +35,47 @@ def matches(path, expected):
 
 
 def fetch(archive):
-    """Run in a disposable uv environment, separate from WanGP."""
-    import requests
-    source = f"https://raw.githubusercontent.com/martadams89/gofile-dl/{REV}/run.py"
-    response = requests.get(source, timeout=30)
-    response.raise_for_status()
-    if hashlib.sha256(response.content).hexdigest() != CLIENT_SHA256:
-        raise ValueError("Unexpected GoFile client checksum")
-    with tempfile.TemporaryDirectory() as tmp:
-        script = Path(tmp) / "run.py"
-        script.write_bytes(response.content)
-        client = runpy.run_path(str(script))["GoFile"]()
-    # The upstream CLI logs guest tokens at INFO level.
-    logging.getLogger("GoFile").disabled = True
-    client.update_token()
-    if not client.token:
-        raise RuntimeError("GoFile guest access unavailable")
-    listing = client.fetch_contents(client.parse_content_id(URL))
-    item = (listing or {}).get("data", {})
-    link = item.get("link", "")
-    parsed = urlsplit(link)
-    if (item.get("name") != ARCHIVE or item.get("size") != RELEASE["size"]
-            or parsed.scheme != "https" or not (parsed.hostname or "").endswith(".gofile.io")):
-        raise ValueError("GoFile did not return the expected D10 file. Check the release link.")
-    incoming = archive.with_suffix(".zip.incoming")
-    last = -1
-
-    def progress(percent):
-        nonlocal last
-        if percent // 10 > last:
-            last = percent // 10
-            print(f"D10 download {percent}%", flush=True)
-
-    # Upstream uses a sibling .part for Range requests and can return normally on failure.
-    for attempt in range(2):
-        client.download(link, str(incoming), chunk_size=CHUNK, progress_callback=progress,
-                        retry_attempts=2, retry_delay=4)
-        if not incoming.exists():
-            raise RuntimeError("GoFile download failed. Retry or provide the verified ZIP locally.")
-        if matches(incoming, RELEASE):
-            incoming.replace(archive)
+    """Resume interrupted transfers and publish only the pinned Hugging Face ZIP."""
+    part = archive.with_suffix(".zip.part")
+    size = RELEASE["size"]
+    for attempt in range(3):
+        offset = part.stat().st_size if part.exists() else 0
+        if offset >= size:
+            if matches(part, RELEASE):
+                part.replace(archive)
+                return
+            part.unlink()
+            offset = 0
+        request = Request(URL, headers={"Range": f"bytes={offset}-"} if offset else {})
+        try:
+            with urlopen(request, timeout=90) as response:
+                if response.status == 200:
+                    offset = 0
+                elif (response.status != 206 or
+                      response.headers.get("Content-Range") != f"bytes {offset}-{size-1}/{size}"):
+                    raise ValueError("Unexpected Hugging Face download range")
+                with part.open("ab" if offset else "wb") as output:
+                    last = -1
+                    while block := response.read(CHUNK):
+                        offset += len(block)
+                        if offset > size:
+                            raise ValueError("Hugging Face ZIP exceeds the expected size")
+                        output.write(block)
+                        if offset * 10 // size > last:
+                            last = offset * 10 // size
+                            print(f"D10 download {offset * 100 // size}%", flush=True)
+            if offset < size:
+                raise EOFError("Incomplete Hugging Face download")
+        except (OSError, HTTPException, EOFError) as exc:
+            if attempt == 2:
+                raise RuntimeError(f"Download failed. Retry or place the verified ZIP at {archive}") from exc
+            time.sleep(2 ** attempt)
+            continue
+        if matches(part, RELEASE):
+            part.replace(archive)
             return
-        # A server ignoring Range can append a complete ZIP to a partial download.
-        incoming.unlink()
-        if attempt == 0:
-            print("D10 download checksum mismatch. Retrying from the beginning.", flush=True)
-    raise ValueError("GoFile archive failed SHA-256 verification")
+        part.unlink()
+        raise ValueError("Hugging Face ZIP failed SHA-256 verification. Retry the download.")
 
 
 def target(name, home, models):
@@ -92,30 +85,38 @@ def target(name, home, models):
 
 
 def install(archive, home, models):
+    # Never require a network connection to reuse a working previous installation.
+    marker = "custom_nodes/h3_depth_tools/__init__.py"
+    if matches(home / marker, LEGACY["files"][marker]) and all(
+            matches(target(n, home, models), spec) for n, spec in LEGACY["files"].items()):
+        print("Previous D10 source and weights verified. No download needed.")
+        return
+    release = LEGACY if archive.exists() and archive.stat().st_size == LEGACY["size"] else RELEASE
     missing = {}
-    for name, expected in RELEASE["files"].items():
+    for name, expected in release["files"].items():
         dest = target(name, home, models)
         if dest.exists():
-            if not matches(dest, expected):
+            if matches(dest, expected):
+                continue
+            # Complete a partial legacy installation using the new archive.
+            old = LEGACY["files"].get(name)
+            if release is LEGACY or old is None or not matches(dest, old):
                 raise ValueError(f"Existing file differs from D10. Move it aside before retrying: {dest}")
-        else:
-            missing[name] = dest
+        missing[name] = dest
     if not missing:
         print("D10 source and weights verified. No download needed.")
         return
     if not archive.exists():
         archive.parent.mkdir(parents=True, exist_ok=True)
         print(f"Fetching {URL} to {archive}", flush=True)
-        subprocess.run(["uv", "run", "--isolated", "--no-project", "--python", sys.executable,
-                        "--with", "requests==2.32.5", "--with", "pathvalidate==3.3.1",
-                        "python", "-I", str(Path(__file__).resolve()), "--fetch", str(archive)], check=True)
-    if not matches(archive, RELEASE):
+        fetch(archive)
+    elif not matches(archive, release):
         raise ValueError(f"Wrong D10 archive size or SHA-256. Move aside or replace {archive}")
     with zipfile.ZipFile(archive) as package:
         # Destinations come exclusively from the reviewed release manifest.
         for name, dest in missing.items():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            expected = RELEASE["files"][name]
+            expected = release["files"][name]
             if package.getinfo(name).file_size != expected["size"]:
                 raise ValueError(f"Wrong size for {name}")
             output = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
@@ -133,9 +134,6 @@ def install(archive, home, models):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:2] == ["--fetch"]:
-            fetch(Path(sys.argv[2]))
-        else:
-            install(Path(sys.argv[1]), Path(os.environ["H3_HOME"]), Path(os.environ["H3_MODELS"]))
-    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
+        install(Path(sys.argv[1]), Path(os.environ["H3_HOME"]), Path(os.environ["H3_MODELS"]))
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
         sys.exit(f"D10 setup failed: {exc}")

@@ -36,7 +36,11 @@ class ExportTest(unittest.TestCase):
             with zipfile.ZipFile(root / "png16.zip") as frames:
                 self.assertEqual(len(frames.namelist()), 6)
                 self.assertEqual(frames.read("000000.png")[24], 16)
-            self.assertTrue((root / "rgbd_3D_RGBD.json").exists())
+            rgbd = json.loads((root / "rgbd_3D_RGBD.json").read_text())
+            self.assertEqual(rgbd["format"], "rgbd-v2")
+            self.assertEqual(rgbd["frames"], 6)
+            self.assertEqual(rgbd["rgbd"]["rects"]["depth"], [0, 256, 512, 256])
+            self.assertEqual(rgbd["rgbd"]["rects"]["strip"], [0, 640, 512, 16])
             outputs = [root / "ffv1.mkv", *[p for p in root.glob("*.mp4") if str(p) != source]]
             self.assertEqual(len(outputs), 5)
             for path in outputs:

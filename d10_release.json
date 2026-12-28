@@ -1,10 +1,15 @@
 {
-  "size": 1432283369,
-  "sha256": "9a533015be25e1532dfdb3bce999175d8a1f79ad75aae5e8e21aa3c1b98894eb",
+  "revision": "ffc24e9b20036396cc68360fe389590af68ef077",
+  "size": 1432392654,
+  "sha256": "c2bf2206404116723c58308f4ebea5d0cd89e850827122ed5c1d9d6aac46370e",
   "files": {
     "ATTRIBUTION_objaverse_d10.md": {
       "size": 99881,
       "sha256": "1ee9d997cfa8507f125681682e37382c1214b1bf6c66c40da82f562ed806b824"
+    },
+    "H3Depth.app.json": {
+      "size": 2504,
+      "sha256": "806b6857578199ac27dbd02093503b1afdec3c7e8ee67da1910b13d2ee64dc85"
     },
     "LICENSE_MiniMax-H3.txt": {
       "size": 17604,
@@ -14,13 +19,45 @@
       "size": 517,
       "sha256": "d44bcc2561e42f68f529754eb22a4202d5fff0bcb8ed4e505f282d69307a9787"
     },
+    "README.md": {
+      "size": 7994,
+      "sha256": "9a5e8541d337e05a9f16d490fa5aefabfcc97c4843fc51b2aa18e26d0cd62ba5"
+    },
     "TRAINING_DATA.md": {
-      "size": 1872,
-      "sha256": "4ef93b2b1046535dfae37218d80c9c2a1be342cb1a4cfc48c743954276cc0786"
+      "size": 3505,
+      "sha256": "c1aa68089249840d633f47ed4ae3a4f88946e7d08e6c4206c92423c7b6cfb3f1"
+    },
+    "custom_nodes/h3_depth_tools/LICENSE": {
+      "size": 35823,
+      "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
     },
     "custom_nodes/h3_depth_tools/__init__.py": {
-      "size": 2614,
-      "sha256": "c87380e1386fe31e1183a83e1adeefaa2a91b1a06ddc820f23fa603adb841245"
+      "size": 3281,
+      "sha256": "e89b9391c64684fd374bed51fc41e015247796696bde978a27534d5708544044"
+    },
+    "custom_nodes/h3_depth_tools/app_node.py": {
+      "size": 29342,
+      "sha256": "dd07c43a9c40842b0a2fb6d29d63ddbb912324ee95eb4fc4b8d23d5e081867f4"
+    },
+    "custom_nodes/h3_depth_tools/app_routes.py": {
+      "size": 21584,
+      "sha256": "bc3aa23ce782324395802d0d84037ce9f2daeeb1ba7901498625412216626b1d"
+    },
+    "custom_nodes/h3_depth_tools/auto3d.py": {
+      "size": 17234,
+      "sha256": "f504c952ae3ab54127362ac01520dea864ac048ad48b8493d7af4e7805bdc525"
+    },
+    "custom_nodes/h3_depth_tools/auto3d_data/LICENSE.U-2-Net": {
+      "size": 11564,
+      "sha256": "38ecba5c5dc218ca07f5d9a81bc325afa1ac9d93134ec78a83e16dad69e6a064"
+    },
+    "custom_nodes/h3_depth_tools/auto3d_data/autodiv_prompts.pt": {
+      "size": 15397,
+      "sha256": "6ec68aaf5bd2970c0103633d31dc8fe49322e844204b0cfd25a77facf2525667"
+    },
+    "custom_nodes/h3_depth_tools/auto3d_data/u2netp.py": {
+      "size": 14707,
+      "sha256": "01c86aae601141e59ea6dbe98b13a1d5b9ed7020ce76534343fe1fb5decae724"
     },
     "custom_nodes/h3_depth_tools/cond_cache/h3_cond_02e8e740796e7871.pt": {
       "size": 370949,
@@ -30,29 +67,45 @@
       "size": 7824,
       "sha256": "490939ed3daa2290d175257cd88ae3deccb1450ae85b0bb9ac5feb20e626450c"
     },
-    "custom_nodes/h3_depth_tools/example_workflows/MiniMax_H3_Long_Video_Depth.json": {
-      "size": 8386,
-      "sha256": "b9389f32c894b258430256c788f6c80921db886bfe0587ee501c6a9f5cb41ccd"
+    "custom_nodes/h3_depth_tools/downloads.py": {
+      "size": 11953,
+      "sha256": "e395d569148aff5e9c8da75cd76eb2349d8900d693b5852a50aaf22739a103d7"
+    },
+    "custom_nodes/h3_depth_tools/example_workflows/H3Depth.app.json": {
+      "size": 2504,
+      "sha256": "806b6857578199ac27dbd02093503b1afdec3c7e8ee67da1910b13d2ee64dc85"
     },
     "custom_nodes/h3_depth_tools/export3d.py": {
-      "size": 16745,
-      "sha256": "f81a7e2719a7442dc79267d96331737439447e34ad2852879df0de3c53fdf28e"
+      "size": 20748,
+      "sha256": "f6e9600b2c3fbe02cb6ff5c91d4e4bf833b24888e6dfc818b5368dc6f24c1829"
+    },
+    "custom_nodes/h3_depth_tools/fast_decoder.py": {
+      "size": 2716,
+      "sha256": "a1f4be9f922a26920ad21552fc950803b39532cd1964b283bb9b66f7048cc989"
+    },
+    "custom_nodes/h3_depth_tools/fast_head.py": {
+      "size": 3282,
+      "sha256": "033d406b1a93d785a04f97bf620fefca9955902d0df5ebdd375992d68a861653"
     },
     "custom_nodes/h3_depth_tools/head_2x.py": {
       "size": 6671,
       "sha256": "db6fec3c81552e18c8c048b6308db83679be1ad217462f34af9a95cdebb02db1"
     },
     "custom_nodes/h3_depth_tools/head_c.py": {
-      "size": 7732,
-      "sha256": "9ad3ea364324d749572074ba79eacb5965eacd7f8a0446f78358bd4421c5c2f7"
+      "size": 8293,
+      "sha256": "91e142d79771d2854a17ffe5693b3c8b343f7daae6424ad90fa33e0ae30a95d2"
     },
     "custom_nodes/h3_depth_tools/long_video.py": {
-      "size": 38269,
-      "sha256": "cb422309762d0bc3bd5fdbf16c5de3e38658d06601b9e5af4247ebe1b53fa0fd"
+      "size": 40893,
+      "sha256": "e02631e44e5d1138f9b13fcecea56c508ab836b1d062f6d602d70377e584ec5d"
     },
     "custom_nodes/h3_depth_tools/nodes_video.py": {
-      "size": 32314,
-      "sha256": "6c368349a8699dba0b72b0265262e3d897626d7577b98ffb63a6ab5b94a07e95"
+      "size": 32699,
+      "sha256": "2f4f5dab8a7b2881900e04746c51f4fcbf53a6a441e76d621e02331f7e331c14"
+    },
+    "custom_nodes/h3_depth_tools/owl3d.ps1": {
+      "size": 8755,
+      "sha256": "87b653b7f05f92f0a735cdf8890d752754355208b0871d83328c832fcc73d086"
     },
     "custom_nodes/h3_depth_tools/rowan3d/__init__.py": {
       "size": 0,
@@ -66,13 +119,17 @@
       "size": 3597,
       "sha256": "962dc23c6cfe5ab5881799206dd8dd10dd8655d601620a0711b55f11c3e087e2"
     },
-    "custom_nodes/h3_depth_tools/rowan3d/rgbd.py": {
-      "size": 8320,
-      "sha256": "78d7d2b271cbf9cc16221ab7b3ce3e05694896a16e7977fbdc46d6c135a801b8"
-    },
     "custom_nodes/h3_depth_tools/rowan_inpaint.py": {
-      "size": 12828,
-      "sha256": "3bfd742820e73ba3ee4fb774cb5d40c9387621c8b5f3a365c20ac999038fa217"
+      "size": 12743,
+      "sha256": "52d6a3fc733582f6bba812fb1befbc0b2d95d8c56afce21d704e3fceb4beb81f"
+    },
+    "custom_nodes/h3_depth_tools/shift3d.py": {
+      "size": 11282,
+      "sha256": "a8b2b0461e62b12ffcec3a0fc08cb49ee6d9b43a66c30026126a4226078ab6a4"
+    },
+    "custom_nodes/h3_depth_tools/stats.py": {
+      "size": 3838,
+      "sha256": "b60a5ddfeb55485f6b274e1c054c688e03d7e66376e5919241f7c51aab988e32"
     },
     "custom_nodes/h3_depth_tools/vendor/LICENSE.nunif": {
       "size": 1126,
@@ -163,8 +220,20 @@
       "sha256": "d218b527b559d38e94faa9c81906597a36251c72e3617aa732d6f18ba59adcf2"
     },
     "custom_nodes/h3_depth_tools/video_io.py": {
-      "size": 10545,
-      "sha256": "6bb5c15a41102975ee8260ef40b37fb7d5ac679bec982e374583304fa06d6ec4"
+      "size": 15300,
+      "sha256": "21dc41330fc2741b8ab64898e8ec7275e56fa72f43a28cae3a86582e75d514e0"
+    },
+    "custom_nodes/h3_depth_tools/web/h3depth.css": {
+      "size": 20998,
+      "sha256": "d2e6b74e9073ff08923e517412dc2e5990dd2e49525547b7f0a549c5d7de62af"
+    },
+    "custom_nodes/h3_depth_tools/web/h3depth.js": {
+      "size": 92786,
+      "sha256": "8cbd732a284a886f0efdf2b868a2cfd900e98f142a02101c9dd90c8ccce1e950"
+    },
+    "custom_nodes/h3_depth_tools/web/shift.html": {
+      "size": 3561,
+      "sha256": "bb1f5255219b6399101e6094fc92dc6b76f8807c56ebf2c949ba56e000db7f95"
     },
     "models/depth_heads/h3_depth_head_2x_d10.safetensors": {
       "size": 3282356,

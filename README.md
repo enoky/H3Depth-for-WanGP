@@ -22,7 +22,7 @@ Use 64-bit Windows 10 or 11 with a CUDA-capable NVIDIA GPU, a current NVIDIA dri
 
 Setup uses WinGet for missing uv, FFmpeg and Git (Git is only needed for fresh installs). uv provides the setup interpreter. Setup verifies Rowan's D10 release, prepares the tools in `WanGP\H3Depth`, and installs the plugin in `WanGP\plugins\h3depth`. It checks the checkpoint folders in `wgp_config.json` and downloads only missing Ref2VA and video VAE models from [DeepBeepMeep/MiniMax-H3](https://huggingface.co/DeepBeepMeep/MiniMax-H3). It backs up an existing config to `wgp_config.before-h3depth.json` before first enabling the plugin.
 
-If GoFile is unavailable, put the original [H3Depth_D10_ComfyUI.zip](https://gofile.io/d/dWSvnd8L) beside `install_windows.bat`. After WanGP's environment is installed, choose **Y** to retry the plugin setup or to upgrade the plugin. Keep the setup folder to reuse the downloaded archive. For batch processing, enter local paths such as `D:\Videos` and `D:\Results`.
+For a manual download, put the verified [H3Depth_D10_ComfyUI.zip](https://huggingface.co/Rowan3D/H3Depth/resolve/ffc24e9b20036396cc68360fe389590af68ef077/H3Depth_D10_ComfyUI.zip) beside `install_windows.bat`. After WanGP's environment is installed, choose **Y** to retry the plugin setup or to upgrade the plugin. Keep the setup folder to reuse the downloaded archive. For batch processing, enter local paths such as `D:\Videos` and `D:\Results`.
 
 ## Local Linux setup
 
@@ -39,7 +39,7 @@ bash install_linux.sh
 
 Setup checks for FFmpeg with libx264, FFprobe and Git for fresh installations. It uses APT, DNF or pacman for missing system tools and may ask for sudo. On other distributions install the missing packages manually. If uv is missing, setup installs it under `~/.local/bin` using Astral's installer.
 
-Both paths verify Rowan's D10 files in `WanGP/H3Depth`, download missing H3 checkpoints into the configured checkpoint directory and enable the plugin. Setup saves an existing config as `wgp_config.before-h3depth.json` before first enabling H3Depth. If GoFile is unavailable, put the original [H3Depth_D10_ComfyUI.zip](https://gofile.io/d/dWSvnd8L) beside `install_linux.sh`. Once the WanGP environment exists, choose **Yes** to retry or upgrade.
+Both paths verify Rowan's D10 files in `WanGP/H3Depth`, download missing H3 checkpoints into the configured checkpoint directory and enable the plugin. Setup saves an existing config as `wgp_config.before-h3depth.json` before first enabling H3Depth. For a manual download, put the verified [H3Depth_D10_ComfyUI.zip](https://huggingface.co/Rowan3D/H3Depth/resolve/ffc24e9b20036396cc68360fe389590af68ef077/H3Depth_D10_ComfyUI.zip) beside `install_linux.sh`. Once the WanGP environment exists, choose **Yes** to retry or upgrade.
 
 After **Ready**, start an existing installation as usual. For a new installation at the default location, run the following command, then open **H3Depth** and click **Check requirements**.
 
@@ -62,9 +62,9 @@ For installation and launch in one command use `bash setup.sh --download-h3depth
 
 ### What the optional download installs
 
-- The installer uses [gofile-dl](https://github.com/martadams89/gofile-dl/tree/04f264e079ba984b6071f05979514fff3c2524e3) in a temporary uv environment to fetch [Rowan’s full D10 ZIP](https://gofile.io/d/dWSvnd8L). The downloader source, archive and extracted files are checked against pinned SHA-256 hashes. The release manifest is [d10_release.json](d10_release.json).
-- It keeps the archive in `/workspace/downloads/H3Depth_D10_ComfyUI.zip`. If GoFile is unavailable, put the same verified release there or set `H3_D10_ZIP` to its absolute path and rerun the install command. A new release needs updated checksums.
-- It installs the original source, cached caption, four model files and notices. Valid installed files are reused even if the archive has been removed. If an existing file differs, the installer stops so you can move it aside without losing changes.
+- Windows, Linux and RunPod download the full D10 ZIP (1.43 GB) directly from [Rowan’s official Hugging Face repository](https://huggingface.co/Rowan3D/H3Depth). The installer resumes interrupted downloads and checks the archive and extracted files against the SHA-256 hashes in [d10_release.json](d10_release.json).
+- It keeps the archive in `/workspace/downloads/H3Depth_D10_ComfyUI.zip`. For a manual download, put the same verified release there or set `H3_D10_ZIP` to its absolute path and rerun the install command. A new release needs updated checksums.
+- It installs the original source, cached caption, four model files and notices. Valid installed files are reused even if the archive has been removed. Verified older ZIPs and complete older installations still work offline. When repairing a partial install, setup can replace known older files. It stops if it finds local edits.
 - It prepares the WanGP adapter under `/workspace/H3Depth/rowan_d10`. No ComfyUI installation is required. **WanGP’s base transformer and video VAE are separate** and must be present in WanGP’s checkpoint folders.
 
 ### Manual installation
@@ -95,7 +95,7 @@ The H3 decoder uses tiles up to 256 px wide and tall with at least 64 px of over
 
 ### Rowan D10 files
 
-Paths are relative to `/workspace/H3Depth/models`. The full GoFile release includes all four files.
+Paths are relative to `/workspace/H3Depth/models`. The full Hugging Face release includes all four files.
 
 | File | Source or use |
 | --- | --- |
@@ -110,7 +110,7 @@ Use only trusted weights. The adapter uses PyTorch’s restricted weights-only l
 
 The [MIT license](LICENSE) covers the WanGP integration. MiniMax H3 and the D10 model weights have separate terms. Review the [MiniMax H3 Community License Agreement](LICENSE_MiniMax-H3.txt), including its territorial and commercial restrictions, before use. Keep the agreement and [NOTICE](NOTICE) with any permitted redistribution of MiniMax H3 works.
 
-See the [D10 training data and dataset licenses](TRAINING_DATA.md) and [individual Objaverse model credits](ATTRIBUTION_objaverse_d10.md). The original H3Depth distribution and model weights are supplied separately from this repository.
+See the [D10 training data and dataset licenses](TRAINING_DATA.md) and [individual Objaverse model credits](ATTRIBUTION_objaverse_d10.md). The original H3Depth distribution and model weights are supplied separately from this repository. Rowan’s [Hugging Face node code](https://huggingface.co/Rowan3D/H3Depth/blob/ffc24e9b20036396cc68360fe389590af68ef077/custom_nodes/h3_depth_tools/LICENSE) carries its own GPLv3 license. Setup keeps a copy alongside the adapted nodes.
 
 ## Processing and outputs
 
@@ -118,7 +118,7 @@ Upload a video and set start and end in seconds or timecode. The default **Sourc
 
 Stereo exports automatically crop the replicated side borders after warping or inpainting. Both eyes use the same centered crop for the entire clip, based on strength and convergence. The plugin trims the top and bottom proportionally and restores the requested output size. Higher strength or convergence farther from 0.5 tightens the framing. RGBD, comparison and depth files keep their original framing.
 
-The defaults produce a silent, lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, parallel (default) or cross-eyed stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. Each single upload gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
+The defaults produce a silent, lossless gray16 FFV1 MKV and a side-by-side RGB/depth MP4 with audio when available. Other exports include an 8-bit preview, ZIP of 16-bit PNGs, parallel (default) or cross-eyed stereo, and Rowan3D RGBD with a JSON sidecar. Inversion applies to depth exports only. Keep the sidecar with its video. The Hugging Face release omits the original RGBD writer, so WanGP writes the rgbd-v2 layout with a fixed parallax range for the clip. Each single upload gets a unique folder under `WanGP/outputs/H3Depth`. Remove old exports when no longer needed.
 
 Override `H3_HOME`, `H3_MODELS` or `H3_OUTPUT` with absolute paths before both install and start. `H3_MODELS` controls the Rowan files only. WanGP settings such as `WANGP_DIR`, `WANGP_PORT`, `WANGP_REF` and `WANGP_STACK` remain available. Use the default output location unless an alternate path is permitted by your Gradio installation.
 

@@ -40,10 +40,12 @@ def prepare(src, dst):
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("vendor", "rowan3d", "cond_cache"):
         shutil.copytree(src / name, dst / name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    if (src / "LICENSE").is_file():
+        shutil.copyfile(src / "LICENSE", dst / "LICENSE")
     # Source frames and intermediate masters must reach the worker once each.
     # Preserve explicit fps=24 filtering but disable implicit FFmpeg CFR sync.
     io = read("video_io.py")
-    anchor = '        cmd += ["-an", "-sn", "-map", "0:v:0", "-f", "rawvideo"'
+    anchor = '        cmd += ["-an", "-sn", "-map",'
     if io.count(anchor) != 1:
         raise ValueError("Unrecognized D10 frame reader")
     io = io.replace(anchor, '        cmd += ["-vsync", "0", "-enc_time_base", "1:1000000"]\n' + anchor)
@@ -57,6 +59,7 @@ def prepare(src, dst):
     init = read("__init__.py")
     init = splice(init, "import folder_paths", "class _LatentContinuity")
     init = splice(init, "folder_paths.add_model_folder_path", "_HEADS =")
+    init = init.split("from .app_node import")[0]
     init = init.split("from .nodes_video import")[0]
     loader = read("nodes_video.py")
     # Keep only time parsing and file probing. Input is always a WanGP upload.
@@ -67,10 +70,26 @@ def prepare(src, dst):
     save("__init__.py", init + "\nfrom fractions import Fraction\nfrom . import long_video, video_io, export3d\n"
          "from .head_2x import load_head_2x\n\nclass H3LoadVideo:\n" + loader)
     head = splice(read("head_c.py"), "    def _merged(", "def load_head_c(")
+    head = head.replace("from .fast_head import FastHead", "")
     save("head_c.py", head.split("class TokenCapture:")[0])
     export = splice(read("export3d.py"), "    import comfy.model_management", "def _blur(",
                     '    return torch.device("cuda" if torch.cuda.is_available() else "cpu")\n\n\n')
-    export = splice(export, "    def emit(left, right):", "        pair = torch.cat", STEREO_EMIT)
+    if "    from .long_video import make_room" in export:
+        # The Hugging Face release delegates memory management to ComfyUI and
+        # omits the old live RGBD exporter. Keep both paths native to WanGP.
+        shutil.copyfile(Path(__file__).with_name("rgbd_export.py"), dst / "rgbd_export.py")
+        export = export.replace('"latents" in debug and depth.get("debug")', 'debug and depth.get("debug")')
+        export = splice(export, "    from .long_video import make_room", "    def at(i):")
+        export = splice(export, "def analyse_auto3d(", "def save_depth(")
+        export = export.replace('    tag =', """    if mode == "rgbd":
+        from .rgbd_export import write_rgbd
+        return write_rgbd(depth, base, w, h, prep, audio, settings, crf, progress)
+
+    k = 0.5 * strength / 100 * w
+    tag =""")
+        export = splice(export, "    def emit(left, right):", "        nonlocal done", STEREO_EMIT)
+    else:
+        export = splice(export, "    def emit(left, right):", "        pair = torch.cat", STEREO_EMIT)
     export = export.replace('depth["frames"] / float(Fraction(depth["fps"]))',
                             'depth.get("video_seconds", depth["frames"] / float(Fraction(depth["fps"])))')
     # Explicitly disable FFmpeg automatic audio stream selection for silent masters.
@@ -81,6 +100,12 @@ def prepare(src, dst):
     # Preserve motion packing, guide tiling, window handover, streaming and the 2x pass.
     video = splice(read("long_video.py"), "import comfy.model_management", "from . import video_io")
     video = splice(video, "COND_DIR =", "def processing_size")
+    if "def make_room(" in video:
+        video = splice(video, "def make_room(", "class StreamDecoder:")
+        video = splice(video, "        if self.buf.shape[2] >= self.span:", "        while self.buf.shape[2] >= self.span:")
+        video = "".join(line for line in video.splitlines(keepends=True)
+                        if not line.lstrip().startswith("free_ram_copies("))
+        video = video.replace(", say=say)", ")")
     video = splice(video, "        import types", "    @torch.inference_mode()\n    def push(",
                    "        return self.fsm._adaptive_decode(z)\n\n")
     video = splice(video, "    th = H if H * W", "    dev, dt =")
