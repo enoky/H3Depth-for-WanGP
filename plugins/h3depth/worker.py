@@ -1,4 +1,6 @@
 """Isolated WanGP inference for one clip or a sequence sharing the same weights."""
+from contextlib import nullcontext
+from fractions import Fraction
 import gc
 import json
 from pathlib import Path
@@ -146,21 +148,53 @@ def infer(h3, pipe, video, job, dest):
             per_latent=job["packing"], sensitivity=job["sensitivity"])
 
 
-def finish(h3, depth, job, dest):
-    import torch
-    status("Counting source frames")
-    src = depth["source"]
+def saved_master(h3, src, job):
+    """Read an existing master without passing it through the inference pipeline."""
+    path = job["master"]
+    if not job["formats"] or set(job["formats"]) - {"stretch", "inpaint"}:
+        raise ValueError("A saved depth master supports only SBS exports.")
+    status(f"Checking saved depth {Path(path).name} against source frames")
+    info = h3.video_io.probe(path)
+    if info.get("pix_fmt") != "gray16le":
+        raise ValueError("Use the 16-bit gray16le depth MKV, not a preview or comparison.")
     source = frame_sync.probe(src["path"], src["start"], src["duration"])
+    _, times, _ = frame_sync.probe(path)
+    expected = source[1]
+    if src["resample"]:
+        # Count the same FFmpeg fps filter used to generate the original depth.
+        with h3.video_io.FrameReader(src["path"], 2, 2, start=src["start"],
+                                     duration=src["duration"], fps=Fraction(24)) as reader:
+            expected = [Fraction(i, 24) for i, _ in enumerate(reader)]
+    if len(expected) != len(times):
+        raise ValueError(f"Source has {len(expected)} frames but depth has {len(times)}. "
+                         "Check the clip, start/end and frame rate.")
+    for i, (a, b) in enumerate(zip(expected, times), 1):
+        if abs(a - b) > frame_sync.TOLERANCE:
+            raise ValueError(f"Depth timestamp mismatch at frame {i}. Check the clip and frame rate.")
+    src["decoded_frames"] = len(times)
+    depth = dict(path=path, width=info["width"], height=info["height"], frames=len(times),
+                 fps=src["fps"], source=src)
+    return depth, source
+
+
+def finish(h3, depth, job, dest, source=None):
+    import torch
+    src = depth["source"]
+    if source is None:
+        status("Counting source frames")
+        source = frame_sync.probe(src["path"], src["start"], src["duration"])
     if not src["resample"]:
         depth["video_seconds"] = float(source[2])
     cached = getattr(h3.export3d, "_INPAINT_MODELS", {})
     with torch.inference_mode():
         for model in cached.values():
-            model.to("cuda")
+            model.to("cuda" if torch.cuda.is_available() else "cpu")
         outputs = export(h3, depth, job, dest)
         for model in cached.values():
             model.cpu()
-        Path(depth["path"]).unlink()
+        # Only a working file created by infer() belongs to this job.
+        if not job.get("master") and Path(depth["path"]) == dest / "working.mkv":
+            (dest / "working.mkv").unlink()
     status("Verifying exported frames and timestamps")
     report = frame_sync.validate(depth, outputs, source, dest)
     if report["errors"]:
@@ -173,33 +207,48 @@ def serve(h3, request, requests=None):
     import torch
     job = json.loads(request.read_text())
     video = load_video(h3, job)
-    validate(job)
-    if job.get("auto_strength") or job.get("auto_convergence"):
-        stereo.ensure_models(cfg.MODELS / "h3_auto3d", status)
+    saved = bool(job.get("master"))
     memory = job["memory"]
     paths = job["paths"]
-    status(f'Loading WanGP Ref2VA Pruned and D10 · profile {memory["profile"]:g}')
-    with native.pipeline(h3, paths, cfg.CAPTION, memory) as pipe:
-        if requests is not None:
-            while True:
+    if not saved:
+        validate(job)
+    if job.get("auto_strength") or job.get("auto_convergence"):
+        stereo.ensure_models(cfg.MODELS / "h3_auto3d", status)
+    if saved:
+        status("Rendering SBS from saved depth · H3 inference disabled")
+        context = nullcontext()
+    else:
+        status(f'Loading WanGP Ref2VA Pruned and D10 · profile {memory["profile"]:g}')
+        context = native.pipeline(h3, paths, cfg.CAPTION, memory)
+    with context as pipe:
+        while True:
+            if saved:
+                depth, source = saved_master(h3, video, job)
+                finish(h3, depth, job, request.parent, source)
+            else:
                 depth = infer(h3, pipe, video, job, request.parent)
+                if requests is None:
+                    break  # Release GPU resources before exporting a single clip.
                 if pipe["up2x"] is None:
                     pipe["park"]()
                 finish(h3, depth, job, request.parent)
-                del depth, video
-                gc.collect()
-                torch.cuda.empty_cache()
-                request.with_suffix(".done").touch()
-                line = next(requests, None)
-                if not line:
-                    return
-                request = Path(json.loads(line))
-                job = json.loads(request.read_text())
-                if job["paths"] != paths or job["memory"] != memory or not job["reuse"]:
-                    raise ValueError("A batch worker cannot switch models or memory profiles.")
+            if requests is None:
+                return
+            del depth, video
+            gc.collect()
+            torch.cuda.empty_cache()
+            request.with_suffix(".done").touch()
+            line = next(requests, None)
+            if not line:
+                return
+            request = Path(json.loads(line))
+            job = json.loads(request.read_text())
+            if (job["paths"] != paths or job["memory"] != memory or not job["reuse"]
+                    or bool(job.get("master")) != saved):
+                raise ValueError("A batch worker cannot switch models, modes or memory profiles.")
+            if not saved:
                 status("Reusing WanGP Ref2VA Pruned and D10")
-                video = load_video(h3, job)
-        depth = infer(h3, pipe, video, job, request.parent)
+            video = load_video(h3, job)
     del pipe
     finish(h3, depth, job, request.parent)
 

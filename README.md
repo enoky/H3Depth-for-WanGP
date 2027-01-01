@@ -144,6 +144,19 @@ The defaults produce a silent, lossless gray16 FFV1 MKV and a side-by-side RGB/d
 
 Override `H3_HOME`, `H3_MODELS` or `H3_OUTPUT` with absolute paths before both install and start. `H3_MODELS` controls the Rowan files only. WanGP settings such as `WANGP_DIR`, `WANGP_PORT`, `WANGP_REF` and `WANGP_STACK` remain available. Use the default output location unless an alternate path is permitted by your Gradio installation.
 
+### Render new SBS versions from saved depth
+
+Enable **Render SBS from saved depth** to adjust the stereo effect without running H3 again. Use the original color video and its lossless 16-bit FFV1 depth MKV with near objects bright. Inverted depth, previews and comparison videos are unsuitable.
+
+- **Single clip** — Upload the source and its **Saved depth master**.
+- **Folder batch** — Enable **Batch process a folder**. Set **Input folder** to the original clips, **Saved depth folder** to the folder containing the MKVs, and **Output folder** to the destination for the new renders. For example, `shot.mp4` pairs with `shot_depth.mkv`. Leave the depth folder blank to use `<output>/depth`. Use unique clip names and select numbered masters individually.
+
+Match the start, end and frame rate used to generate the depth. The plugin checks frame counts and timestamps before rendering. It cannot detect inverted depth or a different shot with identical timing.
+
+Choose **Stereo · stretch fill**, **Stereo · Rowan inpaint**, or both. Adjust strength, convergence, eye layout and other stereo controls, then click **Render SBS**. Stretch fill needs no H3 checkpoints. Inpainting needs its own weights and Auto 3D can download analysis models on first use.
+
+The master stays untouched. Batch renders go into `stereo/` and `inpaint/`. Changing the settings or master creates a new version even when skipping verified outputs is enabled. Existing exports get to keep their names and new files receive a number when needed.
+
 ### Frame timing and verification
 
 For shot-by-shot stereo work, keep **Source · frame exact** and leave **Audio for depth MKV and preview** off. AAC padding can lengthen each container and accumulate at cuts. Audio for comparisons, stereo and RGBD is controlled separately and defaults to on. Each shot stays separate.

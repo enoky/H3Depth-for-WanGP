@@ -23,6 +23,7 @@ VERSION = json.loads(Path(__file__).with_name("plugin_info.json").read_text(enco
 # UI-only updates keep verified outputs reusable. Bump when rendering changes.
 RENDER_VERSION = "1.5.0"
 LABELS = list(cfg.FORMATS)
+SBS = [name for name, kind in cfg.FORMATS.items() if kind in ("stretch", "inpaint")]
 PACKING = {"Auto": 0, "Normal": 4, "Sharper": 2, "Sharpest": 1}
 PROFILES = {"Use WanGP video profile": -1, "0 · Auto": 0, "1 · High RAM / high VRAM": 1,
             "2 · High RAM / low VRAM": 2, "3 · Low RAM / high VRAM": 3,
@@ -71,12 +72,15 @@ def swap_eyes(source, crf):
         raise gr.Error(f"Eye swap failed. {exc}") from exc
 
 
-def check(upscale, choices, decoder="Auto", auto_strength=False, auto_convergence=False):
+def check(upscale, choices, decoder="Auto", auto_strength=False, auto_convergence=False,
+          saved=False, sbs_choices=None):
+    if saved:
+        choices = sbs_choices or []
     formats = list(dict.fromkeys(cfg.FORMATS[x] for x in choices))
-    missing = cfg.missing(upscale, formats, decoder)
+    missing = cfg.missing(upscale, formats, decoder, saved)
     if missing:
         return "Missing or empty files and tools (run setup.sh install after upgrading)\n" + "\n".join(missing)
-    paths = cfg.model_paths(upscale, formats, decoder)
+    paths = cfg.model_paths(upscale, formats, decoder, saved)
     extra = ""
     if auto_strength or auto_convergence:
         if not (cfg.NODES / "auto3d.py").is_file():
@@ -84,6 +88,8 @@ def check(upscale, choices, decoder="Auto", auto_strength=False, auto_convergenc
         for name in stereo.MODELS:
             path = cfg.MODELS / "h3_auto3d" / name
             extra += f"\n{name} · {'installed' if path.is_file() else 'download on first use'}"
+    if saved:
+        return "Saved depth · No H3 checkpoints required" + extra
     return f"WanGP Ref2VA Pruned · {paths['unet']}\nVideo VAE · {paths['vae']}{extra}"
 
 
@@ -242,7 +248,8 @@ def run_clip(job, root, cancel, active):
         request = work / "request.json"
         request.write_text(json.dumps(job))
         profile = job.get("memory", {}).get("profile", 5)
-        yield f"Starting H3Depth · Profile {profile:g}", None, None
+        message = "Starting SBS from saved depth" if job.get("master") else f"Starting H3Depth · Profile {profile:g}"
+        yield message, None, None
         if cancel.is_set():
             yield "Cancelled", None, None
             return
@@ -266,8 +273,9 @@ def run_clip(job, root, cancel, active):
             dest = root / uuid4().hex
             staged.rename(dest)
             files = [str(dest / p.relative_to(staged)) for p in paths]
-            preview = next((p for kind in ("compare", "preview") for p in files
-                            if Path(p).parent.name == kind), None)
+            kinds = ("stereo", "inpaint") if job.get("master") else ("compare", "preview")
+            preview = next((p for kind in kinds for p in files
+                            if Path(p).parent.name == kind and p.endswith(".mp4")), None)
             yield f"Complete · {summary}", preview, files
 
 
@@ -294,11 +302,17 @@ def batch_items(job, videos, destination, cancel, worker):
             break
         item = dict(job, source=str(video), destination=str(destination))
         try:
+            if job.get("depth_dir"):
+                master = Path(job["depth_dir"]) / f"{video.stem}_depth.mkv"
+                if master.is_symlink() or not master.is_file():
+                    raise ValueError(f"Missing or unsafe depth master: {master}")
+                item["master"] = str(master)
             if job.get("resume") is not None:
                 yield f"[{index}/{total}] Checking {video.name}\nLog: {worker.log}", None, None
                 if cancel.is_set():
                     break
-                key = batch.signature(job, video, RENDER_VERSION, cancel)
+                signature_job = dict(job, master=item["master"]) if "master" in item else job
+                key = batch.signature(signature_job, video, RENDER_VERSION, cancel)
                 item["signature"] = key
                 matched = batch.completed(index_by_key, destination, job, key, cancel)
                 if cancel.is_set():
@@ -331,7 +345,7 @@ BATCH_FIELDS = (
     "start end rate size window context blend seed packing sensitivity upscale choices audio invert debug "
     "layout strength convergence size3d folder_mode input_dir output_dir profile reuse depth_audio "
     "decoder fast_head width height auto_strength auto_convergence lo hi mode stability guard overlays "
-    "smooth edge grow shrink inpaint_size crf resume"
+    "smooth edge grow shrink inpaint_size crf resume saved depth_dir sbs_choices"
 ).split()
 
 
@@ -435,15 +449,33 @@ class H3DepthPlugin(WAN2GPPlugin):
                  profile, reuse, depth_audio, request: gr.Request, decoder="Auto", fast_head=True,
                  width=0, height=0, auto_strength=False, auto_convergence=False, lo=1, hi=8,
                  mode="follow", stability="medium", guard=False, overlays=None, smooth=1,
-                 edge=2, grow=1, shrink=0, inpaint_size=1280, crf=16, resume=True):
-        if not choices:
+                 edge=2, grow=1, shrink=0, inpaint_size=1280, crf=16, resume=True,
+                 saved=False, depth_dir="", sbs_choices=None, depth_file=None):
+        if saved:
+            if not sbs_choices or any(name not in SBS for name in sbs_choices):
+                raise gr.Error("Select at least one SBS export.")
+            if not folder_mode and (not depth_file or not Path(depth_file).is_file()):
+                raise gr.Error("Upload the matching 16-bit depth MKV.")
+            if folder_mode:
+                depth_dir = (depth_dir or "").strip() or str(Path(output_dir) / "depth")
+                if not Path(depth_dir).is_absolute() or not Path(depth_dir).is_dir():
+                    raise gr.Error("Enter the absolute folder containing the saved *_depth.mkv files.")
+            width = height = 0
+            debug = False
+        if not saved and not choices:
             raise gr.Error("Select at least one export.")
         if not folder_mode and (not source or not Path(source).is_file()):
             raise gr.Error("Upload a video and select at least one export.")
-        formats = list(dict.fromkeys(cfg.FORMATS[x] for x in choices))
+        selected = sbs_choices if saved else choices
+        formats = list(dict.fromkeys(cfg.FORMATS[x] for x in selected))
         if folder_mode:
             try:
                 videos, destination = batch.discover(input_dir, output_dir, formats)
+                if saved:
+                    if len({v.stem.casefold() for v in videos}) != len(videos):
+                        raise ValueError("Duplicate source names. Use unique stems or render each pair separately.")
+                    if not any((Path(depth_dir) / f"{v.stem}_depth.mkv").is_file() for v in videos):
+                        raise ValueError("No matching masters. Pair clip.mp4 with clip_depth.mkv.")
             except (ValueError, OSError) as exc:
                 raise gr.Error(str(exc)) from exc
         if bool(width) != bool(height) or width % 32 or height % 32:
@@ -455,21 +487,29 @@ class H3DepthPlugin(WAN2GPPlugin):
             raise gr.Error("Set the typical strength between the automatic minimum and maximum.")
         if (width or auto_strength or auto_convergence or overlays) and not (cfg.NODES / "auto3d.py").is_file():
             raise gr.Error("Run the updated installer to enable the new Rowan tools.")
-        if cfg.missing(upscale, formats, decoder):
-            raise gr.Error(check(upscale, choices, decoder, auto_strength, auto_convergence))
-        job = dict(paths=cfg.model_paths(upscale, formats, decoder), start=start, end=end, rate=rate,
-                   size=int(size), window=int(window), context=int(context), blend=int(blend),
-                   seed=int(seed), packing=PACKING[packing], sensitivity=sensitivity,
-                   upscale=upscale, formats=formats, audio=audio, depth_audio=depth_audio, invert=invert, debug=debug,
+        if cfg.missing(upscale, formats, decoder, saved):
+            raise gr.Error(check(upscale, choices, decoder, auto_strength, auto_convergence, saved, sbs_choices))
+        job = dict(paths=cfg.model_paths(upscale, formats, decoder, saved), start=start, end=end, rate=rate,
+                   formats=formats, audio=audio, debug=debug, memory={}, startup=[],
                    cross=layout == "Cross-eyed", strength=strength, convergence=convergence,
-                   size3d=int(size3d), memory=memory_settings(self, profile), startup=startup_options(),
-                   dimensions=[int(width), int(height)] if width else None,
+                   size3d=int(size3d),
                    auto_strength=auto_strength, auto_convergence=auto_convergence,
                    lo=lo, hi=hi, mode=mode, stability=stability, guard=guard,
                    overlays=overlays or [], smooth=smooth, edge=int(edge), grow=int(grow),
                    shrink=int(shrink), inpaint_size=int(inpaint_size), crf=int(crf),
                    reuse=folder_mode and reuse)
-        job["memory"]["fast_head"] = fast_head
+        if not saved:
+            job.update(size=int(size), window=int(window), context=int(context), blend=int(blend),
+                       seed=int(seed), packing=PACKING[packing], sensitivity=sensitivity,
+                       upscale=upscale, depth_audio=depth_audio, invert=invert,
+                       dimensions=[int(width), int(height)] if width else None,
+                       memory=memory_settings(self, profile), startup=startup_options())
+            job["memory"]["fast_head"] = fast_head
+        else:
+            if folder_mode:
+                job["depth_dir"] = str(Path(depth_dir).resolve())
+            else:
+                job["master"] = str(Path(depth_file).resolve())
         cancel = threading.Event()
         with self.guard:
             if self.jobs or (self.background and not self.background.done):
@@ -513,9 +553,14 @@ class H3DepthPlugin(WAN2GPPlugin):
                     "Depth is relative across the clip. [Review the MiniMax H3 license](https://platform.minimax.io/h3-license).")
         with gr.Row():
             with gr.Column():
+                saved = gr.Checkbox(label="Render SBS from saved depth", value=False,
+                                    info="Pair the original with a near-white 16-bit depth MKV. Match the original time range and frame rate.")
                 folder_mode = gr.Checkbox(label="Batch process a folder", value=False)
                 source = gr.File(label="Source video", file_types=["video"], type="filepath")
+                depth_file = gr.File(label="Saved depth master · MKV", file_types=[".mkv"], type="filepath", visible=False)
                 with gr.Group(visible=False) as folders:
+                    depth_dir = gr.Textbox(label="Saved depth folder", visible=False,
+                                           info="Match clip.mp4 to clip_depth.mkv. Blank uses the output folder’s depth subfolder.")
                     input_dir = gr.Textbox(label="Input folder", placeholder=r"C:\Videos" if os.name == "nt" else "/workspace/videos",
                                            info="Videos directly inside this folder on the WanGP server.")
                     output_dir = gr.Textbox(label="Output folder", placeholder=r"C:\Results" if os.name == "nt" else "/workspace/results",
@@ -532,28 +577,30 @@ class H3DepthPlugin(WAN2GPPlugin):
                     end = gr.Textbox(value="end", label="End")
                     rate = gr.Radio([("Source · frame exact", "Source"), ("24 fps · resample", "24 fps")],
                                     value="Source", label="Frame rate")
-                size = gr.Slider(256, 2048, 1280, step=32, label="Processing long side · px")
-                window = gr.Slider(22, 362, 124, step=17, label="Window · frames",
-                                   info="Reduce either slider to use less VRAM.")
-                profile = gr.Dropdown(list(PROFILES.items()), value=-1, label="Transformer memory profile",
-                                      info="Applies to this run only. The VAE uses separate memory management.")
-                upscale = gr.Checkbox(label="2× depth head")
-                with gr.Accordion("Decoder and exact dimensions", open=False):
-                    decoder = gr.Radio(["Auto", "INT8", "FP16"], value="Auto", label="Video VAE",
-                                       info="Auto prefers WanGP INT8 ConvRot. FP16 requires the separate FP16 file.")
-                    fast_head = gr.Checkbox(value=True, label="Fast BF16 depth head",
-                                            info="Uses the standard head on unsupported devices.")
-                    gr.Markdown("Leave both dimensions at zero to preserve aspect ratio. Exact dimensions override the long side and may stretch the image.")
-                    with gr.Row():
-                        width = gr.Slider(0, 4096, 0, step=32, label="Width")
-                        height = gr.Slider(0, 4096, 0, step=32, label="Height")
-                with gr.Accordion("Motion and continuity", open=False):
-                    context = gr.Radio([2, 7, 12, 17], value=12, label="Context · latents")
-                    blend = gr.Slider(0, 15, 5, step=1, label="Handover · latents")
-                    seed = gr.Number(value=42, precision=0, minimum=0, maximum=4294967295, label="Seed")
-                    packing = gr.Radio(list(PACKING), value="Auto", label="Motion detail")
-                    sensitivity = gr.Slider(0.25, 4, 1, step=0.05, label="Auto sensitivity")
+                with gr.Group() as inference:
+                    size = gr.Slider(256, 2048, 1280, step=32, label="Processing long side · px")
+                    window = gr.Slider(22, 362, 124, step=17, label="Window · frames",
+                                       info="Reduce either slider to use less VRAM.")
+                    profile = gr.Dropdown(list(PROFILES.items()), value=-1, label="Transformer memory profile",
+                                          info="Applies to this run only. The VAE uses separate memory management.")
+                    upscale = gr.Checkbox(label="2× depth head")
+                    with gr.Accordion("Decoder and exact dimensions", open=False):
+                        decoder = gr.Radio(["Auto", "INT8", "FP16"], value="Auto", label="Video VAE",
+                                           info="Auto prefers WanGP INT8 ConvRot. FP16 requires the separate FP16 file.")
+                        fast_head = gr.Checkbox(value=True, label="Fast BF16 depth head",
+                                                info="Uses the standard head on unsupported devices.")
+                        gr.Markdown("Leave both dimensions at zero to preserve aspect ratio. Exact dimensions override the long side and may stretch the image.")
+                        with gr.Row():
+                            width = gr.Slider(0, 4096, 0, step=32, label="Width")
+                            height = gr.Slider(0, 4096, 0, step=32, label="Height")
+                    with gr.Accordion("Motion and continuity", open=False):
+                        context = gr.Radio([2, 7, 12, 17], value=12, label="Context · latents")
+                        blend = gr.Slider(0, 15, 5, step=1, label="Handover · latents")
+                        seed = gr.Number(value=42, precision=0, minimum=0, maximum=4294967295, label="Seed")
+                        packing = gr.Radio(list(PACKING), value="Auto", label="Motion detail")
+                        sensitivity = gr.Slider(0.25, 4, 1, step=0.05, label="Auto sensitivity")
             with gr.Column():
+                sbs_choices = gr.CheckboxGroup(SBS, value=SBS[:1], label="SBS exports", visible=False)
                 choices = gr.CheckboxGroup(LABELS, value=LABELS[:2], label="Exports")
                 audio = gr.Checkbox(value=True, label="Audio for comparison, stereo and RGBD")
                 depth_audio = gr.Checkbox(value=False, label="Audio for depth MKV and preview",
@@ -590,14 +637,24 @@ class H3DepthPlugin(WAN2GPPlugin):
                     reconnect = gr.Button("Reconnect to batch")
                     stop = gr.Button("Cancel")
         status = gr.Textbox(label="Job status", interactive=False, info="Each run saves a diagnostic log in the output folder under logs.")
-        preview = gr.Video(label="Comparison or depth preview", interactive=False)
+        preview = gr.Video(label="Video preview", interactive=False)
         files = gr.File(label="Downloads", file_count="multiple", interactive=False)
         with gr.Accordion("Swap eyes in a finished side-by-side video", open=False):
             swap_source = gr.File(label="Side-by-side video", file_types=["video"], type="filepath")
             swap_button = gr.Button("Swap left and right")
             swapped = gr.File(label="Swapped MP4")
             swap_button.click(swap_eyes, [swap_source, crf], swapped, api_name=False)
-        verify.click(check, [upscale, choices, decoder, auto_strength, auto_convergence], report, queue=False)
+        def mode_controls(saved, folder_mode, sbs_choices, upscale, choices, decoder, auto_strength, auto_convergence):
+            return (gr.update(visible=saved and not folder_mode), gr.update(visible=saved),
+                    gr.update(visible=saved), *[gr.update(visible=not saved) for _ in range(5)],
+                    gr.update(value="Render SBS" if saved else "Generate depth"),
+                    check(upscale, choices, decoder, auto_strength, auto_convergence, saved, sbs_choices))
+
+        gr.on(triggers=[saved.change, folder_mode.change], fn=mode_controls,
+              inputs=[saved, folder_mode, sbs_choices, upscale, choices, decoder, auto_strength, auto_convergence],
+              outputs=[depth_file, depth_dir, sbs_choices, inference, choices, depth_audio, invert, debug, run, report],
+              queue=False, api_name=False)
+        verify.click(check, [upscale, choices, decoder, auto_strength, auto_convergence, saved, sbs_choices], report, queue=False)
         stop.click(self.cancel, outputs=status, queue=False, api_name=False)
         timer = gr.Timer(2, active=False)
         controls = locals()
@@ -607,5 +664,5 @@ class H3DepthPlugin(WAN2GPPlugin):
         gr.context.get_blocks_context().root_block.load(self.restore_batch, outputs=view, **options)
         reconnect.click(self.reconnect, outputs=view, **options)
         timer.tick(self.poll_batch, outputs=[status, timer], **options)
-        run.click(self.generate, [self.state, source, *fields], [status, preview, files, timer],
+        run.click(self.generate, [self.state, source, *fields, depth_file], [status, preview, files, timer],
                   concurrency_limit=None, api_name=False)

@@ -50,9 +50,10 @@ class PluginTests(TestCase):
         poll = handlers[self.app.poll_batch]
         self.assertFalse(restore.queue)
         self.assertFalse(poll.queue)
-        self.assertEqual(restore.outputs[4:], launch.inputs[2:])
-        values = [field.value for field in launch.inputs[2:]]
-        custom = dict(size=960, input_dir="/videos", output_dir="/results",
+        self.assertEqual(restore.outputs[4:], launch.inputs[2:-1])
+        values = [field.value for field in launch.inputs[2:-1]]
+        custom = dict(saved=True, depth_dir="/results/depth", sbs_choices=[plugin.SBS[1]],
+                      size=960, input_dir="/videos", output_dir="/results",
                       folder_mode=True, auto_strength=True, profile=1,
                       choices=[plugin.LABELS[0], plugin.LABELS[5]])
         for name, value in custom.items():

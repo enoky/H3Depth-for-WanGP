@@ -37,7 +37,9 @@ FORMATS = {
 }
 
 
-def model_paths(upscale, formats, decoder="Auto"):
+def model_paths(upscale, formats, decoder="Auto", saved=False):
+    if saved:
+        return {"inpaint": str(MODELS / WEIGHTS["inpaint"])} if "inpaint" in formats else {}
     # Resolve in the host, where the user’s active checkpoint roots are registered.
     from shared.utils import files_locator
     paths = {}
@@ -56,12 +58,14 @@ def model_paths(upscale, formats, decoder="Auto"):
     return paths
 
 
-def missing(upscale, formats, decoder="Auto"):
-    paths = model_paths(upscale, formats, decoder)
+def missing(upscale, formats, decoder="Auto", saved=False):
+    paths = model_paths(upscale, formats, decoder, saved)
     errors = ["WanGP checkpoints · " + " or ".join(names)
-              for key, names in BASE.items() if key not in paths]
-    if "vae" not in paths and decoder != "Auto":
+              for key, names in BASE.items() if not saved and key not in paths]
+    if not saved and "vae" not in paths and decoder != "Auto":
         errors.append(f"Selected {decoder} VAE unavailable. Choose Auto or install that checkpoint.")
-    required = [PYTHON, NODES / "__init__.py", CAPTION, *map(Path, paths.values())]
+    required = [PYTHON, NODES / "__init__.py", NODES / "export3d.py", *map(Path, paths.values())]
+    if not saved:
+        required.append(CAPTION)
     errors.extend(str(p) for p in required if not p.is_file() or not p.stat().st_size)
     return errors + [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]

@@ -58,6 +58,8 @@ def signature(job, source, version, cancel):
                if key not in {"resume", "reuse", "startup", "memory", "paths", "formats"}}
     options["fast_head"] = job.get("memory", {}).get("fast_head", True)
     options["formats"] = sorted(job["formats"])
+    if job.get("master"):
+        options["master_sha256"] = digest(Path(job["master"]), cancel)
     models = {}
     for key, path in job.get("paths", {}).items():
         stat = Path(path).stat()
